@@ -1,0 +1,30 @@
+# Testy projektu platformy (ADR-0001 §4.6): compose.dev.yml + usługa testów z x-platform.test.
+# Wywołanie z repo projektu: uses: karpiq24/platform-ci/.github/workflows/test.yml@<sha>
+name: test
+on:
+  workflow_call:
+    inputs:
+      compose-file:
+        description: plik compose z usługą testów (ścieżka od katalogu głównego repo)
+        type: string
+        default: compose.dev.yml
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CF: ${{ inputs.compose-file }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: testy w kontenerach
+        run: |
+          svc=$(docker compose --profile '*' -f "$CF" config --format json | jq -r '."x-platform".test // "test"')
+          echo "usługa testów: $svc"
+          docker compose -p ci -f "$CF" run --rm --build -T "$svc"
+      - name: sprzątanie
+        if: always()
+        run: docker compose -p ci -f "$CF" down -v --remove-orphans
