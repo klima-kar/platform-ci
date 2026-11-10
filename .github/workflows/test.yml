@@ -8,14 +8,20 @@ on:
         description: plik compose z usługą testów (ścieżka od katalogu głównego repo)
         type: string
         default: compose.dev.yml
+      runs-on:
+        description: runner (JSON) ze zmiennej repo CI_RUNS_ON, np. '["self-hosted","devbox"]' (F-0141 w infra); domyślnie ubuntu-latest
+        type: string
+        default: '"ubuntu-latest"'
 permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 30
     env:
       CF: ${{ inputs.compose-file }}
+      # nazwa projektu compose unikalna dla repo i przebiegu — runner self-hosted dzieli demona z innymi repo
+      PROJ: ci-${{ github.event.repository.name }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,7 +30,7 @@ jobs:
         run: |
           svc=$(docker compose --profile '*' -f "$CF" config --format json | jq -r '."x-platform".test // "test"')
           echo "usługa testów: $svc"
-          docker compose -p ci -f "$CF" run --rm --build -T "$svc"
+          docker compose -p "$PROJ" -f "$CF" run --rm --build -T "$svc"
       - name: sprzątanie
         if: always()
-        run: docker compose -p ci -f "$CF" down -v --remove-orphans
+        run: docker compose -p "$PROJ" -f "$CF" down -v --remove-orphans
