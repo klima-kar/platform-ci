@@ -4,6 +4,9 @@
 # CI_BUILD_RUNS_ON / CI_BUILDKIT, np. ["self-hosted","unraid-build"] + tcp://buildkitd:1234 = runner na Unraidzie
 # z rootless BuildKitem (bez demona Dockera). Puste = ubuntu-latest i buildx z cache GHA, jak dotąd.
 # Obrazów produkcyjnych nie buduje devbox (niezaufany, ADR-0001 §4.6): etykieta unraid-build jest tylko na Unraidzie.
+# Job `route` (tylko API, bez kodu repo) wpuszcza na zdalny BuildKit wyłącznie push na gałąź domyślną od właściciela
+# albo commit będący scaleniem PR do niej (Merge w T3 na devboxie robi konto bota devboxa — tego nie da się odróżnić od
+# scalenia przez samego bota; zgoda na wdrożenie i tak jest po stronie infra). Bezpośredni push bota → ubuntu-latest.
 name: build
 on:
   workflow_call:
@@ -36,8 +39,43 @@ permissions:
   contents: read
   packages: write
 jobs:
-  build:
+  route:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      runs-on: ${{ steps.r.outputs.runs-on }}
+      buildkit: ${{ steps.r.outputs.buildkit }}
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS_ON: ${{ inputs.runs-on }}
+          BUILDKIT: ${{ inputs.buildkit }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          ok=0 why="brak zdalnego BuildKitu (CI_BUILDKIT) — runner bez demona Dockera nie zbuduje obrazu"
+          if [ -z "$BUILDKIT" ]; then :
+          elif [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ]; then why="ref $GITHUB_REF to nie gałąź domyślna"
+          elif [ "$GITHUB_ACTOR" = karpiq24 ]; then ok=1 why="push/uruchomienie właściciela"
+          elif [ "$GITHUB_EVENT_NAME" = push ] && gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+                 | jq -e --arg sha "$GITHUB_SHA" --arg b "$DEFAULT" 'any(.[]; .merged_at != null and .merge_commit_sha == $sha and .base.ref == $b)' >/dev/null; then
+            ok=1 why="scalenie PR do $DEFAULT ($GITHUB_ACTOR)"
+          else why="push $GITHUB_ACTOR bez scalenia PR"; fi
+          if [ "$ok" = 1 ]; then
+            echo "runs-on=$RUNS_ON" >> "$GITHUB_OUTPUT"; echo "buildkit=$BUILDKIT" >> "$GITHUB_OUTPUT"
+            echo "::notice::budowanie: $RUNS_ON ($why)"
+          else
+            echo 'runs-on="ubuntu-latest"' >> "$GITHUB_OUTPUT"; echo "buildkit=" >> "$GITHUB_OUTPUT"
+            echo "::warning::budowanie na ubuntu-latest: $why"
+          fi
+
+  build:
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on) }}
     timeout-minutes: 45
     outputs:
       image: ${{ steps.name.outputs.image }}
@@ -51,9 +89,9 @@ jobs:
           IMG: ${{ inputs.image }}
           REPO: ${{ github.repository }}
         run: echo "image=$(printf '%s' "${IMG:-ghcr.io/$REPO}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
-      - if: ${{ inputs.buildkit == '' }}
+      - if: ${{ needs.route.outputs.buildkit == '' }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - if: ${{ inputs.buildkit == '' }}
+      - if: ${{ needs.route.outputs.buildkit == '' }}
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ghcr.io
@@ -62,9 +100,9 @@ jobs:
       # Zdalny BuildKit (runner bez demona Dockera; `docker login` wymaga demona): dane do GHCR w config.json
       # w katalogu tymczasowym zadania (RUNNER_TEMP — runner czyści go po każdym zadaniu).
       - id: remote
-        if: ${{ inputs.buildkit != '' }}
+        if: ${{ needs.route.outputs.buildkit != '' }}
         env:
-          BUILDKIT: ${{ inputs.buildkit }}
+          BUILDKIT: ${{ needs.route.outputs.buildkit }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -92,15 +130,15 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           # zdalny BuildKit ma własny trwały cache warstw — cache GHA tylko na runnerach GitHuba
-          cache-from: ${{ inputs.buildkit == '' && 'type=gha' || '' }}
-          cache-to: ${{ inputs.buildkit == '' && 'type=gha,mode=max' || '' }}
+          cache-from: ${{ needs.route.outputs.buildkit == '' && 'type=gha' || '' }}
+          cache-to: ${{ needs.route.outputs.buildkit == '' && 'type=gha,mode=max' || '' }}
       - name: wynik
         env:
           IMAGE: ${{ steps.name.outputs.image }}
           DIGEST: ${{ steps.push.outputs.digest }}
         run: echo "### $IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
       - name: usuń builder i dane GHCR
-        if: ${{ always() && inputs.buildkit != '' }}
+        if: ${{ always() && needs.route.outputs.buildkit != '' }}
         env:
           NAME: ${{ steps.remote.outputs.builder }}
         run: |
