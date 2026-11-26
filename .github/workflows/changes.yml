@@ -26,7 +26,7 @@ on:
         default: '"ubuntu-latest"'
     outputs:
       all:
-        description: '"true" when everything counts as changed (not a pull_request, or the PR diff could not be read)'
+        description: '"true" when everything counts as changed (not a pull_request; the PR diff failed, is empty or has over 3000 files)'
         value: ${{ jobs.changes.outputs.all }}
       sets:
         description: 'JSON object {"<name>": true|false} - fromJSON(needs.<job>.outputs.sets).<name>'
@@ -82,11 +82,18 @@ jobs:
 
           all=true; files=()
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
-              mapfile -d '' files < <(git diff --name-only -z --no-renames HEAD^1...HEAD)
-              all=false
-            else
+            # fail open to "everything": a diff that cannot be read, is empty or too big for a job output never
+            # skips work
+            if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -ne 3 ]; then
               echo "::warning::changes: HEAD is not a PR merge commit - treating everything as changed"
+            elif ! git diff --name-only -z --no-renames HEAD^1...HEAD > "$RUNNER_TEMP/changed-files"; then
+              echo "::warning::changes: git diff failed - treating everything as changed"
+            else
+              mapfile -d '' files < "$RUNNER_TEMP/changed-files"
+              if [ "${#files[@]}" -eq 0 ]; then echo "::warning::changes: empty diff - treating everything as changed"
+              elif [ "${#files[@]}" -gt 3000 ]; then
+                echo "::warning::changes: ${#files[@]} changed files (over 3000) - treating everything as changed"; files=()
+              else all=false; fi
             fi
           fi
 

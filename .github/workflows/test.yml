@@ -59,12 +59,13 @@ jobs:
           docs_only=false
           read -r -a pats <<< "$DOCS_PATHS"
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${#pats[@]}" -gt 0 ] \
-            && [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
-            mapfile -d '' files < <(git diff --name-only -z --no-renames HEAD^1...HEAD)
+            && [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ] \
+            && git diff --name-only -z --no-renames HEAD^1...HEAD > "$RUNNER_TEMP/changed-files"; then
+            mapfile -d '' files < "$RUNNER_TEMP/changed-files"
             if [ "${#files[@]}" -gt 0 ]; then
               docs_only=true
               for file in "${files[@]}"; do
-                path_matches "$file" "${pats[@]}" || { docs_only=false; echo "needs tests: $file"; break; }
+                path_matches "$file" "${pats[@]}" || { docs_only=false; printf 'needs tests: %q\n' "$file"; break; }
               done
             fi
             if [ "$docs_only" = true ]; then
@@ -81,11 +82,14 @@ jobs:
         id: build
         if: steps.scope.outputs.docs-only != 'true'
         run: |
+          set -o pipefail
           t0=$(date +%s%3N); trap 'echo "build $t0 $(date +%s%3N) $?" >> "$RUNNER_TEMP/step-times"' EXIT
           svc=$(docker compose --profile '*' -f "$CF" config --format json | jq -r '."x-platform".test // "test"')
+          [ -n "$svc" ] || { echo "::error::no test service in $CF"; exit 1; }
           echo "svc=$svc" >> "$GITHUB_OUTPUT"
           echo "test service: $svc"
-          docker compose -p "$PROJ" -f "$CF" build "$svc"
+          # --profile '*': the test service may sit behind a profile (run enables it by itself, build may not)
+          docker compose --profile '*' -p "$PROJ" -f "$CF" build "$svc"
       - name: Tests in containers
         if: steps.scope.outputs.docs-only != 'true'
         env:
