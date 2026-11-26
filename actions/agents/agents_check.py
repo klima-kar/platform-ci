@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent files check: context budget and layout (runbooks/agents-md.md and jakosc-projektow.md E in karpiq24/infra).
+"""Agent files check: context budget and layout (runbooks/agents-md.md and jakosc-projektow.md E in klima-kar/infra).
 
 Budget: every instruction file (AGENTS.md, CLAUDE.md, CLAUDE.local.md, GEMINI.md) <= 10 000 bytes; every skill
 (<dir>/skills/<name>/SKILL.md) has `name` and `description` in its frontmatter, description <= 200 characters.
@@ -19,6 +19,7 @@ Exit: 0 = ok or observe mode, 1 = errors in enforce mode, 2 = usage error or fai
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -164,6 +165,12 @@ def check_budget(repo: Path, files: list[str], problems: list[Problem]) -> None:
         if name not in INSTRUCTION_NAMES and not is_skill:
             continue
         if path.is_symlink() or path.parent.is_symlink():  # tools follow the link - check what it points to
+            try:
+                os.stat(path)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    problems.append(Problem(rel, f"{rel}: a symlink loop", related, "budget"))
+                    continue
             try:
                 target = path.resolve(strict=False)
                 related.append(target.relative_to(root).as_posix())

@@ -1,12 +1,21 @@
-# Obraz produkcyjny → GHCR po digeście (ADR-0001 §4.6). Tylko push na gałąź domyślną (warunek w wywołującym).
-# Tag sha-<commit>, etykiety OCI revision/source (sprawdza je `deploy verify` w infra). Bez provenance/SBOM — jeden manifest.
-# Runner (F-0141 w infra, services/gh-runner.md): `runs-on` (JSON) i `buildkit` przekazuje wywołujący ze zmiennych repo
-# CI_BUILD_RUNS_ON / CI_BUILDKIT, np. ["self-hosted","unraid-build"] + tcp://buildkitd:1234 = runner na Unraidzie
-# z rootless BuildKitem (bez demona Dockera). Puste = ubuntu-latest i buildx z cache GHA, jak dotąd.
-# Obrazów produkcyjnych nie buduje devbox (niezaufany, ADR-0001 §4.6): etykieta unraid-build jest tylko na Unraidzie.
-# Job `route` (tylko API, bez kodu repo) wpuszcza na zdalny BuildKit wyłącznie push na gałąź domyślną od właściciela
-# albo commit będący scaleniem PR do niej (Merge w T3 na devboxie robi konto bota devboxa — tego nie da się odróżnić od
-# scalenia przez samego bota; zgoda na wdrożenie i tak jest po stronie infra). Bezpośredni push bota → ubuntu-latest.
+# Production image -> GHCR by digest (ADR-0001 §4.6). Push to the default branch only (condition in the caller).
+# Tag sha-<commit>, OCI labels revision/source (checked by `deploy verify` in infra). No provenance/SBOM - one manifest.
+# Runner (services/gh-runner.md and stacks/ci-runner/ in infra): the caller passes `runs-on` (JSON) and optionally
+# `buildkit` from the repository/organization variables CI_BUILD_RUNS_ON / CI_BUILDKIT. Three build modes (job `route`):
+#   - local:  self-hosted runner with a Docker daemon (the ci-runner VM, ["self-hosted","ci-runner"]) and empty `buildkit` -
+#             buildx `docker` driver = the daemon's own BuildKit and its shared layer cache (GC 25 GB / 40 GB in
+#             /etc/docker/daemon.json), no GHA cache;
+#   - remote: non-empty `buildkit` (tcp://buildkitd:1234) - a runner without a Docker daemon builds on a remote rootless
+#             BuildKit with its own persistent cache;
+#   - hosted: GitHub-hosted runner (ubuntu-latest) - buildx docker-container with the GHA cache.
+# Production images are never built on the devbox (untrusted, ADR-0001 §4.6): its runner does not carry the build labels.
+# Job `route` (API only, no repository code) sends a build to a self-hosted runner or a remote BuildKit only for a push
+# to the default branch by the owner or a commit that is the merge of a PR into it (Merge in T3 on the devbox is done by
+# the devbox bot account - indistinguishable from a merge by the bot itself; deployment consent stays with infra).
+# Anything else (a direct bot push, another ref) falls back to ubuntu-latest. GitHub-hosted `runs-on` needs no gate.
+# GHCR credentials on self-hosted runners live in a per-job DOCKER_CONFIG under RUNNER_TEMP (several runners share the
+# `runner` user's home and one daemon on the ci-runner VM), never in ~/.docker/config.json, and are removed after the job.
+# After the push old versions of the package are pruned (`prune-keep`, step `prune`; never fails the build).
 name: build
 on:
   workflow_call:
@@ -15,21 +24,27 @@ on:
         type: string
         default: .
       dockerfile:
-        description: ścieżka Dockerfile od katalogu głównego repo
+        description: Dockerfile path from the repository root
         type: string
         default: Dockerfile
       image:
-        description: nazwa obrazu (domyślnie ghcr.io/<właściciel>/<repo>)
+        description: image name (default ghcr.io/<owner>/<repo>)
         type: string
         default: ""
       runs-on:
-        description: runner (JSON), np. '["self-hosted","unraid-build"]'
+        description: runner (JSON), e.g. '["self-hosted","ci-runner"]'
         type: string
         default: '"ubuntu-latest"'
       buildkit:
-        description: adres zdalnego BuildKitu (tcp://…); puste = buildx na runnerze GitHuba
+        description: remote BuildKit address (tcp://...); empty = local Docker BuildKit on a self-hosted runner, buildx with the GHA cache on GitHub's
         type: string
         default: ""
+      prune-keep:
+        description: >-
+          GHCR retention after the push - keep the newest N tagged versions (plus the digests production runs or rolls
+          back to), delete older tagged and untagged versions older than 24 h; '0' disables. Private packages only
+        type: string
+        default: "10"
     outputs:
       image:
         value: ${{ jobs.build.outputs.image }}
@@ -48,6 +63,7 @@ jobs:
     outputs:
       runs-on: ${{ steps.r.outputs.runs-on }}
       buildkit: ${{ steps.r.outputs.buildkit }}
+      mode: ${{ steps.r.outputs.mode }}
     steps:
       - id: r
         env:
@@ -57,20 +73,24 @@ jobs:
           DEFAULT: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          ok=0 why="brak zdalnego BuildKitu (CI_BUILDKIT) — runner bez demona Dockera nie zbuduje obrazu"
-          if [ -z "$BUILDKIT" ]; then :
-          elif [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ]; then why="ref $GITHUB_REF to nie gałąź domyślna"
-          elif [ "$GITHUB_ACTOR" = karpiq24 ]; then ok=1 why="push/uruchomienie właściciela"
+          # RUNNER_ENVIRONMENT of this job = the kind of the `runs-on` runner; unknown counts as self-hosted (gated)
+          ok=0
+          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ -z "$BUILDKIT" ]; then ok=1 why="GitHub-hosted runner"
+          elif [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ]; then why="ref $GITHUB_REF is not the default branch"
+          elif [ "$GITHUB_ACTOR" = karpiq24 ]; then ok=1 why="push/run by the owner"
           elif [ "$GITHUB_EVENT_NAME" = push ] && gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
                  | jq -e --arg sha "$GITHUB_SHA" --arg b "$DEFAULT" 'any(.[]; .merged_at != null and .merge_commit_sha == $sha and .base.ref == $b)' >/dev/null; then
-            ok=1 why="scalenie PR do $DEFAULT ($GITHUB_ACTOR)"
-          else why="push $GITHUB_ACTOR bez scalenia PR"; fi
+            ok=1 why="PR merge into $DEFAULT ($GITHUB_ACTOR)"
+          else why="push by $GITHUB_ACTOR without a PR merge"; fi
           if [ "$ok" = 1 ]; then
-            echo "runs-on=$RUNS_ON" >> "$GITHUB_OUTPUT"; echo "buildkit=$BUILDKIT" >> "$GITHUB_OUTPUT"
-            echo "::notice::budowanie: $RUNS_ON ($why)"
+            if [ -n "$BUILDKIT" ]; then mode=remote
+            elif [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then mode=hosted
+            else mode=local; fi
+            { echo "runs-on=$RUNS_ON"; echo "buildkit=$BUILDKIT"; echo "mode=$mode"; } >> "$GITHUB_OUTPUT"
+            echo "::notice::build: $RUNS_ON, $mode BuildKit ($why)"
           else
-            echo 'runs-on="ubuntu-latest"' >> "$GITHUB_OUTPUT"; echo "buildkit=" >> "$GITHUB_OUTPUT"
-            echo "::warning::budowanie na ubuntu-latest: $why"
+            { echo 'runs-on="ubuntu-latest"'; echo "buildkit="; echo "mode=hosted"; } >> "$GITHUB_OUTPUT"
+            echo "::warning::build on ubuntu-latest: $why"
           fi
 
   build:
@@ -89,29 +109,39 @@ jobs:
           IMG: ${{ inputs.image }}
           REPO: ${{ github.repository }}
         run: echo "image=$(printf '%s' "${IMG:-ghcr.io/$REPO}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
-      - if: ${{ needs.route.outputs.buildkit == '' }}
+      # Self-hosted (local, remote): GHCR credentials and buildx state in the job's temporary directory (RUNNER_TEMP -
+      # the runner empties it after every job; removed explicitly in the last step too).
+      - name: per-job Docker config
+        if: ${{ needs.route.outputs.mode != 'hosted' }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/docker"
+          mkdir -p "$dir" && chmod 700 "$dir"
+          echo "DOCKER_CONFIG=$dir" >> "$GITHUB_ENV"
+      - id: buildx
+        if: ${{ needs.route.outputs.mode != 'remote' }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - if: ${{ needs.route.outputs.buildkit == '' }}
+        with:
+          # local: the daemon's own BuildKit (shared NVMe layer cache), no separate buildkit container
+          driver: ${{ needs.route.outputs.mode == 'local' && 'docker' || 'docker-container' }}
+      - if: ${{ needs.route.outputs.mode != 'remote' }}
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Zdalny BuildKit (runner bez demona Dockera; `docker login` wymaga demona): dane do GHCR w config.json
-      # w katalogu tymczasowym zadania (RUNNER_TEMP — runner czyści go po każdym zadaniu).
+      # Remote BuildKit (runner without a Docker daemon; `docker login` needs one): GHCR credentials written directly to
+      # config.json in the per-job DOCKER_CONFIG.
       - id: remote
-        if: ${{ needs.route.outputs.buildkit != '' }}
+        if: ${{ needs.route.outputs.mode == 'remote' }}
         env:
           BUILDKIT: ${{ needs.route.outputs.buildkit }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          [[ "$BUILDKIT" =~ ^tcp://[a-z0-9.-]+:[0-9]+$ ]] || { echo "zły adres BuildKitu: $BUILDKIT" >&2; exit 1; }
-          export DOCKER_CONFIG="$RUNNER_TEMP/docker"
-          mkdir -p "$DOCKER_CONFIG" && chmod 700 "$DOCKER_CONFIG"
+          [[ "$BUILDKIT" =~ ^tcp://[a-z0-9.-]+:[0-9]+$ ]] || { echo "invalid BuildKit address: $BUILDKIT" >&2; exit 1; }
           ( umask 077; printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' "$(printf '%s:%s' "$GHCR_USER" "$GHCR_TOKEN" | base64 -w0)" > "$DOCKER_CONFIG/config.json" )
-          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
           name="remote-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
           docker buildx create --name "$name" --driver remote "$BUILDKIT" >/dev/null
           docker buildx inspect --bootstrap "$name" >/dev/null
@@ -119,7 +149,7 @@ jobs:
       - id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          builder: ${{ steps.remote.outputs.builder }}
+          builder: ${{ steps.remote.outputs.builder || steps.buildx.outputs.name }}
           context: ${{ inputs.context }}
           file: ${{ inputs.dockerfile }}
           push: true
@@ -129,16 +159,85 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          # zdalny BuildKit ma własny trwały cache warstw — cache GHA tylko na runnerach GitHuba
-          cache-from: ${{ needs.route.outputs.buildkit == '' && 'type=gha' || '' }}
-          cache-to: ${{ needs.route.outputs.buildkit == '' && 'type=gha,mode=max' || '' }}
-      - name: wynik
+          # self-hosted builders keep their own persistent layer cache - the GHA cache only on GitHub's runners
+          cache-from: ${{ needs.route.outputs.mode == 'hosted' && 'type=gha' || '' }}
+          cache-to: ${{ needs.route.outputs.mode == 'hosted' && 'type=gha,mode=max' || '' }}
+      - name: result
         env:
           IMAGE: ${{ steps.name.outputs.image }}
           DIGEST: ${{ steps.push.outputs.digest }}
         run: echo "### $IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
-      - name: usuń builder i dane GHCR
-        if: ${{ always() && needs.route.outputs.buildkit != '' }}
+      # GHCR retention (tests/test_build_workflow.py): keep the newest `prune-keep` tagged versions and the digests
+      # production may run or roll back to (the one just pushed, deploy/production.yml in its last 5 commits on this
+      # branch and on open deploy/* branches of release-pr.yml); delete older tagged versions and untagged ones older
+      # than 24 h (build pushes single manifests, so an untagged version is an orphan, not a platform child).
+      # Public packages are skipped (others may pull them). Any API problem (403: the repository lacks Admin access to
+      # the package - Package settings -> Manage Actions access) is a warning; the step never fails the build.
+      - id: prune
+        name: prune old GHCR versions
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.name.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          KEEP: ${{ inputs.prune-keep }}
+        run: |
+          set -uo pipefail
+          err=$(mktemp); trap 'rm -f "$err"' EXIT
+          skip() { echo "::warning title=GHCR prune::$* - nothing more deleted"; exit 0; }
+          why() { local s; s=$(grep -o 'HTTP [0-9][0-9][0-9]' "$err" | head -n1 || true); printf '%s' "${s:-$(head -n1 "$err")}"; }
+          [[ "$KEEP" =~ ^[0-9]+$ ]] || skip "prune-keep must be a whole number, got '$KEEP'"
+          KEEP=$((10#$KEEP))
+          if [ "$KEEP" -eq 0 ]; then echo "::notice title=GHCR prune::prune-keep=0 - pruning disabled"; exit 0; fi
+          [[ "$IMAGE" =~ ^ghcr\.io/([a-z0-9._-]+)/([a-z0-9._/-]+)$ ]] || skip "not a ghcr.io image: $IMAGE"
+          owner=${BASH_REMATCH[1]} pkg=${BASH_REMATCH[2]}
+          kind=$(gh api "users/$owner" --jq .type 2>"$err") || skip "owner $owner: $(why)"
+          case "$kind" in
+            Organization) url="orgs/$owner" ;;
+            User) url="users/$owner" ;;
+            *) skip "owner $owner: unexpected type '$kind'" ;;
+          esac
+          url="$url/packages/container/${pkg//\//%2F}"
+          visibility=$(gh api "$url" --jq .visibility 2>"$err") || skip "package $owner/$pkg: $(why)"
+          if [ "$visibility" != private ] && [ "$visibility" != internal ]; then
+            echo "::notice title=GHCR prune::$owner/$pkg is $visibility - versions kept (others may pull them)"; exit 0
+          fi
+          refs=$( { gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&path=deploy/production.yml&per_page=5" --jq '.[].sha' &&
+                    gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/deploy/" --jq '.[].object.sha'; } 2>"$err") ||
+            skip "production digests: $(why)"
+          protect=${DIGEST:-}
+          for ref in $refs; do
+            [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || skip "unexpected commit '$ref'"
+            if ! file=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/deploy/production.yml?ref=$ref" 2>"$err"); then
+              [ "$(why)" = "HTTP 404" ] && continue # the commit deleted the file
+              skip "deploy/production.yml@${ref:0:7}: $(why)"
+            fi
+            protect+=" $(printf '%s\n' "$file" | sed -n 's/^digest: *\(sha256:[0-9a-f]\{64\}\).*$/\1/p')"
+          done
+          versions=$(gh api --paginate "$url/versions?per_page=100" 2>"$err" | jq -cs 'add // []') || skip "versions of $owner/$pkg: $(why)"
+          plan=$(jq -r --argjson keep "$KEEP" --argjson now "${PRUNE_NOW:-$(date +%s)}" --arg protect "$protect" '
+            def tags: .metadata.container.tags // [];
+            def epoch: .created_at | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
+            ($protect | split(" ") | map(select(length > 0))) as $kept
+            | ([.[] | select(tags | length > 0)] | sort_by([epoch, .id]) | reverse | .[$keep:])
+              + [.[] | select((tags | length) == 0 and epoch < $now - 86400)]
+            | .[] | select(.name as $n | any($kept[]; . == $n) | not)
+            | "\(.id)\t\(.name)\t\(tags | join(","))"' <<< "$versions" 2>"$err") || skip "versions of $owner/$pkg: $(why)"
+          deleted=0
+          while IFS=$'\t' read -r id name tags; do
+            [ -n "$id" ] || continue
+            [[ "$id" =~ ^[0-9]+$ ]] || skip "unexpected version id '$id'"
+            if gh api -X DELETE "$url/versions/$id" >/dev/null 2>"$err"; then
+              deleted=$((deleted + 1)); echo "deleted $name (${tags:-untagged})"
+            else
+              echo "::warning title=GHCR prune::delete $name: $(why)"
+              case "$(why)" in "HTTP 401" | "HTTP 403") break ;; esac # no rights - the rest would fail the same way
+            fi
+          done <<< "$plan"
+          echo "::notice title=GHCR prune::$owner/$pkg: deleted $deleted version(s), kept the newest $KEEP tagged and production digests"
+          echo "- GHCR $owner/$pkg: deleted $deleted old version(s) (prune-keep $KEEP)" >> "$GITHUB_STEP_SUMMARY"
+      - name: remove builder and GHCR credentials
+        if: ${{ always() && needs.route.outputs.mode != 'hosted' }}
         env:
           NAME: ${{ steps.remote.outputs.builder }}
         run: |
