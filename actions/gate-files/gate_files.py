@@ -24,15 +24,16 @@ from pathlib import Path
 REPO_LIST = ".github/gate-files"
 DEFAULT_PATTERNS: dict[str, list[str]] = {
     "review rules": ["REVIEW.md"],
-    "ratchet baseline": ["*baseline*", "*ratchet*"],
+    "ratchet baseline": ["*baseline*", "*ratchet*", ".comment-baseline.json", ".docs-baseline.json"],
     "exceptions": ["*allowlist*", "*exceptions*.txt", "*exceptions*.json", "*exceptions*.toml", "*exceptions*.yml",
                    "*exceptions*.yaml", ".gitleaks.toml", ".gitleaksignore", "zizmor.yml", ".zizmor.yml",
-                   ".github/actionlint.yaml", ".github/actionlint.yml"],
+                   ".github/actionlint.yaml", ".github/actionlint.yml", ".github/comment-policy.json",
+                   ".github/docs-budget.json"],
     "hooks": [".agents/hooks/**", ".claude/hooks/**", ".claude/settings.json", ".agents/hooks.json", ".codex/**",
               ".pre-commit-config.yaml", ".githooks/**", ".husky/**"],
     "verification command": ["bin/verify*", "**/skills/verify/**"],
     "CI": [".github/workflows/**", ".github/actions/**", ".github/CODEOWNERS", "CODEOWNERS", REPO_LIST,
-           "agents_check.py", "gate_files.py"],
+           "agents_check.py", "gate_files.py", "check_comments.py", "docs_check.py"],
 }
 
 

@@ -1,6 +1,6 @@
-# Checks of platform-ci itself (infra#228): unit and sensitivity tests of the actions' scripts, the agents and gate
-# files checkers (base-branch copies), actionlint (workflows), zizmor (workflows and composite actions) and guards.yml
-# end to end.
+# Checks of platform-ci itself (infra#228, infra#681): unit and sensitivity tests of the actions' scripts, the agents,
+# gate files, comments and docs budget checkers (base-branch copies), actionlint (workflows), zizmor (workflows and
+# composite actions) and guards.yml end to end.
 # New gates start in observe mode (LINT_MODE: observe): findings are annotations and a job summary line, the job
 # passes. Switch to enforce in a PR after the observation period. The unit tests block from the start.
 # Security: `pull_request` (not _target) - PR code runs with a read-only token and no secrets; the token is not kept in
@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
       - name: unit and sensitivity tests (tests/)
         run: python3 -m unittest discover -s tests -v
-      - name: agents and gate files (checkers from the base branch)
+      - name: agents, gate files, comments and docs budget (checkers from the base branch)
         if: ${{ !cancelled() }}
         env:
           EVENT: ${{ github.event_name }}
@@ -49,13 +49,18 @@ jobs:
             if [ "$(git rev-parse -q --verify 'HEAD^2' || true)" = "$PR_HEAD" ]; then base='HEAD^1'; else base=$PR_BASE; fi
             git cat-file -e "$base^{commit}" # fails without the history (fetch-depth: 0) instead of running the PR's copy
           fi
-          for f in actions/agents/agents_check.py actions/gate-files/gate_files.py; do
+          for f in actions/agents/agents_check.py actions/gate-files/gate_files.py \
+                   actions/comments/check_comments.py actions/docs-budget/docs_check.py; do
             out="$RUNNER_TEMP/${f##*/}"
             if [ -n "$base" ] && git cat-file -e "$base:$f" 2>/dev/null; then git show "$base:$f" > "$out"; else cp "$f" "$out"; fi
           done
           python3 "$RUNNER_TEMP/agents_check.py" --self-test
           python3 "$RUNNER_TEMP/agents_check.py" . ${base:+--base "$base"} --mode observe --github
           if [ -n "$base" ]; then python3 "$RUNNER_TEMP/gate_files.py" . --base "$base" --github; fi
+          python3 "$RUNNER_TEMP/check_comments.py" --self-test
+          python3 "$RUNNER_TEMP/check_comments.py" . ${base:+--base "$base"} --mode auto --github
+          python3 "$RUNNER_TEMP/docs_check.py" --self-test
+          python3 "$RUNNER_TEMP/docs_check.py" . ${base:+--base "$base"} --mode observe --github
       - name: actionlint (.github/workflows)
         if: ${{ !cancelled() }}
         run: |
