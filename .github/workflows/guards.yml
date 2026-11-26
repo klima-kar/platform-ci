@@ -2,9 +2,14 @@
 #   - agents: context budget (AGENTS.md/CLAUDE.md <= 10 000 B, skill description <= 200 characters) and the layout of
 #     agent files; "who touches, fixes" - only files the PR changes count, the rest are notices;
 #   - gate files: a PR editing its own gate (baseline, exceptions, hooks, REVIEW.md, verify command, workflows and the
-#     repository's .github/gate-files read from the base) gets a warning and a job summary section; never fails.
+#     repository's .github/gate-files read from the base) gets a warning and a job summary section; never fails;
+#   - comments: a new comment must be a tool directive, a license header, TODO(#issue) or `WHY: <reason>`; legacy ones
+#     are frozen in .comment-baseline.json (infra#681). comments-mode auto (default) runs in observe mode only when the
+#     repository opted in (.comment-baseline.json or .github/comment-policy.json), otherwise it is skipped;
+#   - docs budget: .md <= 15 000 B (oversized files frozen in .docs-baseline.json may only shrink) and no new ephemeral
+#     docs (SPEC.md, PLAN.md, *_REPORT.md, deploy/*.md, ...) - plans and status belong in GitHub Issues (infra#681).
 # The scripts come from this platform-ci commit (`uses: $/...` = the same repository and SHA the caller pinned), never
-# from the PR. Starts in observe mode: problems in touched files are warnings; agents-mode: enforce makes them fail.
+# from the PR. Starts in observe mode: problems in touched files are warnings; *-mode: enforce makes them fail.
 # Call from a project repository:
 #   guards:
 #     uses: klima-kar/platform-ci/.github/workflows/guards.yml@<sha>
@@ -25,6 +30,16 @@ on:
         description: observe (default) or enforce
         type: string
         default: observe
+      comments-mode:
+        description: >-
+          auto (default; observe when the repository has .comment-baseline.json or .github/comment-policy.json, else
+          skipped), off, observe or enforce
+        type: string
+        default: auto
+      docs-mode:
+        description: observe (default), enforce or off
+        type: string
+        default: observe
 permissions:
   contents: read
 jobs:
@@ -41,3 +56,11 @@ jobs:
           mode: ${{ inputs.agents-mode }}
       - if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         uses: $/actions/gate-files
+      - if: ${{ !cancelled() }}
+        uses: $/actions/comments
+        with:
+          mode: ${{ inputs.comments-mode }}
+      - if: ${{ !cancelled() }}
+        uses: $/actions/docs-budget
+        with:
+          mode: ${{ inputs.docs-mode }}
