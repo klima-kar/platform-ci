@@ -31,6 +31,8 @@ class GlobTest(unittest.TestCase):
             ("bin/verify*", "bin/verify", True), ("bin/verify*", "src/bin/verify", False),
             ("**/skills/verify/**", ".agents/skills/verify/SKILL.md", True), ("**/skills/verify/**", "skills/verify/a", True),
             (".claude/settings.json", ".claude/settings.local.json", False), ("src/*.py", "src/a/b.py", False),
+            ("scripts/ci/", "scripts/ci/run.sh", True), ("scripts/ci", "scripts/ci/a/b.sh", True), ("docs", "x/docs/a.md", True),
+            ("scripts/ci", "scripts/cid", False),
         ]
         for pattern, path, expected in cases:
             with self.subTest(pattern=pattern, path=path):
@@ -114,8 +116,8 @@ class GateFilesTest(unittest.TestCase):
     def test_base_not_fetched(self):
         result = subprocess.run([sys.executable, str(SCRIPT), str(self.root), "--base", "0" * 40], env=ENV,
                                 capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("fetch-depth: 0", result.stderr)
+        self.assertEqual(result.returncode, 0)  # a notice never fails the job
+        self.assertIn("fetch-depth: 0", result.stdout)
 
 
 if __name__ == "__main__":

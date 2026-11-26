@@ -19,6 +19,7 @@ Exit: 0 = ok or observe mode, 1 = errors in enforce mode, 2 = usage error or fai
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -82,16 +83,16 @@ def with_slash(prefix: str) -> str:
 
 def parse_frontmatter(text: str) -> dict[str, str] | None:
     """Top-level scalar keys of a YAML frontmatter block (plain, quoted, folded and literal scalars)."""
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
+    lines = text.lstrip("\ufeff").splitlines()
+    if not lines or lines[0].rstrip() != "---":
         return None
-    try:
-        end = next(i for i in range(1, len(lines)) if lines[i].strip() in ("---", "..."))
+    try:  # the closing marker starts the line (an indented "---" is part of a block scalar)
+        end = next(i for i in range(1, len(lines)) if lines[i].rstrip() in ("---", "..."))
     except StopIteration:
         return None
     body, values, i = lines[1:end], {}, 0
     while i < len(body):
-        match = re.match(r"^([A-Za-z0-9_-]+):(?:\s+(.*))?$", body[i])
+        match = re.match(r"""^["']?([A-Za-z0-9_-]+)["']?:(?:\s+(.*))?$""", body[i])
         i += 1
         if not match:
             continue
@@ -102,58 +103,99 @@ def parse_frontmatter(text: str) -> dict[str, str] | None:
             i += 1
         while block and not block[-1].strip():
             block.pop()
-        if raw[:1] in ("|", ">"):
+        if raw[:1] in ("|", ">"):  # block scalar; the header may carry a comment (`>- # text`)
             indent = min((len(b) - len(b.lstrip()) for b in block if b.strip()), default=0)
             parts = [b[indent:] for b in block]
             values[key] = ("\n" if raw[0] == "|" else " ").join(parts).strip()
         elif raw[:1] in ('"', "'"):
-            joined = " ".join([raw] + [b.strip() for b in block])
-            quote = joined[0]
-            inner = joined[1:joined.rfind(quote)] if joined.rfind(quote) > 0 else joined[1:]
-            values[key] = inner.replace("''", "'") if quote == "'" else inner.replace('\\"', '"')
+            values[key] = quoted_scalar(" ".join([raw] + [b.strip() for b in block]))
         else:
-            values[key] = " ".join([raw] + [b.strip() for b in block if b.strip()]).strip()
+            values[key] = re.sub(r"\s+#.*$", "", " ".join([raw] + [b.strip() for b in block if b.strip()])).strip()
     return values
 
 
+def quoted_scalar(joined: str) -> str:
+    """Value of a single- or double-quoted scalar; text after the closing quote (a comment) is ignored."""
+    quote, i, out = joined[0], 1, []
+    while i < len(joined):
+        ch = joined[i]
+        if quote == "'" and ch == "'":
+            if joined[i + 1:i + 2] == "'":
+                out.append("'")
+                i += 2
+                continue
+            break
+        if quote == '"' and ch == "\\" and i + 1 < len(joined):
+            out.append(joined[i:i + 2])
+            i += 2
+            continue
+        if quote == '"' and ch == '"':
+            break
+        out.append(ch)
+        i += 1
+    value = "".join(out)
+    if quote == '"':
+        try:  # YAML double-quoted escapes are a superset of JSON's; fall back to the raw text
+            value = json.loads(f'"{value}"')
+        except ValueError:
+            value = value.replace('\\"', '"')
+    return value
+
+
 def check_budget(repo: Path, files: list[str], problems: list[Problem]) -> None:
+    root = repo.resolve()
     for rel in files:
         path = repo / rel
         name = rel.rsplit("/", 1)[-1]
-        if path.is_symlink() or not path.is_file():
+        parts = rel.split("/")
+        is_skill = name == "SKILL.md" and len(parts) >= 3 and parts[-3] == "skills"
+        if name not in INSTRUCTION_NAMES and not is_skill:
+            continue
+        related = [rel]
+        if path.is_symlink():  # tools follow the link - check what it points to
+            target = path.resolve()
+            try:
+                related.append(target.relative_to(root).as_posix())
+            except ValueError:
+                problems.append(Problem(rel, f"{rel}: a symlink outside the repository - keep the file in the "
+                                        "repository", related, "budget"))
+                continue
+        if not path.is_file():
+            if path.is_symlink():
+                problems.append(Problem(rel, f"{rel}: a dangling symlink", related, "budget"))
             continue
         if name in INSTRUCTION_NAMES:
             size = path.stat().st_size
             if size > INSTRUCTION_MAX_BYTES:
                 problems.append(Problem(rel, f"{rel}: {size} B > {INSTRUCTION_MAX_BYTES} B budget - move procedures "
-                                        "to skills and details to docs", [rel], "budget"))
-        parts = rel.split("/")
-        if name == "SKILL.md" and len(parts) >= 3 and parts[-3] == "skills":
+                                        "to skills and details to docs", related, "budget"))
+        if is_skill:
             meta = parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
             if meta is None:
-                problems.append(Problem(rel, f"{rel}: no YAML frontmatter (name, description)", [rel], "budget"))
+                problems.append(Problem(rel, f"{rel}: no YAML frontmatter (name, description)", related, "budget"))
                 continue
             for key in ("name", "description"):
                 if not meta.get(key):
-                    problems.append(Problem(rel, f"{rel}: no `{key}` in the frontmatter", [rel], "budget"))
+                    problems.append(Problem(rel, f"{rel}: no `{key}` in the frontmatter", related, "budget"))
             description = meta.get("description", "")
             if len(description) > DESCRIPTION_MAX_CHARS:
                 problems.append(Problem(rel, f"{rel}: description has {len(description)} characters > "
-                                        f"{DESCRIPTION_MAX_CHARS} - it is loaded into every session", [rel], "budget"))
+                                        f"{DESCRIPTION_MAX_CHARS} - it is loaded into every session", related, "budget"))
 
 
 def check_layout(repo: Path, files: list[str], problems: list[Problem]) -> bool:
     """Port of devbox/platform/agents-check (infra). Returns whether the repository has any agent files."""
-    has_agent_files = has_root_agents = False
+    has_root_agents = False
+    agent_files: list[str] = []  # a change to any of them makes a missing root AGENTS.md its problem
     found: dict[str, list[str]] = {}
     for rel in files:
         name = rel.rsplit("/", 1)[-1]
         if rel == "AGENTS.md":
-            has_root_agents = has_agent_files = True
-        if rel.endswith("/AGENTS.md") or rel == ".mcp.json" or re.search(r"(^|/)\.(agents|claude|gemini|codex)/", rel):
-            has_agent_files = True
+            has_root_agents = True
+        if (name == "AGENTS.md" or rel == ".mcp.json" or name in ("CLAUDE.md", "CLAUDE.local.md", "GEMINI.md")
+                or re.search(r"(^|/)(\.(agents|claude|gemini|codex|agent)|_agents?)(/|$)", rel)):
+            agent_files.append(rel)
         if name in ("CLAUDE.md", "CLAUDE.local.md", "GEMINI.md"):
-            has_agent_files = True
             path = repo / rel
             if path.is_symlink():
                 msg = f"{rel} - a symlink; remove it (Claude Code reads AGENTS.md by itself when there is no CLAUDE.md)"
@@ -168,7 +210,6 @@ def check_layout(repo: Path, files: list[str], problems: list[Problem]) -> bool:
             marker = f"/{pattern}/"
             if marker in wrapped:
                 prefix = wrapped[:wrapped.index(marker)].strip("/")
-                has_agent_files = True
                 if prefix not in found.setdefault(pattern, []):
                     found[pattern].append(prefix)
 
@@ -210,9 +251,9 @@ def check_layout(repo: Path, files: list[str], problems: list[Problem]) -> bool:
     for prefix in found.get(".agents/rules", []):
         d = f"{with_slash(prefix)}.agents/rules"
         problems.append(Problem(d, f"{d}/ - only Antigravity reads it; move the content to AGENTS.md", [d]))
-    if has_agent_files and not has_root_agents:
-        problems.insert(0, Problem("AGENTS.md", "no AGENTS.md in the root", ["AGENTS.md"]))
-    return has_agent_files
+    if agent_files and not has_root_agents:
+        problems.insert(0, Problem("AGENTS.md", "no AGENTS.md in the root", ["AGENTS.md", *agent_files]))
+    return bool(agent_files)
 
 
 def is_touched(problem: Problem, changed: set[str]) -> bool:
@@ -229,7 +270,15 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
     problems: list[Problem] = []
     has_agent_files = check_layout(repo, files, problems)
     check_budget(repo, files, problems)
-    changed = changed_files(repo, base) if base else set()
+    changed: set[str] = set()
+    if base:
+        try:
+            changed = changed_files(repo, base)
+        except RuntimeError as exc:
+            if mode == "enforce":
+                raise
+            print(f"{'::warning title=agents::' if github else 'warning: '}{exc} - report only (observe mode)", file=out)
+            base = None
     for p in problems:
         p.touched = bool(base) and is_touched(p, changed)
     errors = [p for p in problems if p.touched]

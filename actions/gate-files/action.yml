@@ -7,8 +7,10 @@ name: gate-files
 description: Notice when a PR edits the files of its own gate
 inputs:
   base:
-    description: base commit of the change; empty (push) = skipped
-    default: ${{ github.event.pull_request.base.sha }}
+    description: >-
+      base commit of the change; empty = on a pull_request HEAD^1 of the merge checkout (only the PR's own changes,
+      even when the base branch moved), else the PR base SHA; on push skipped
+    default: ""
 runs:
   using: composite
   steps:
@@ -16,6 +18,10 @@ runs:
       shell: bash
       env:
         BASE: ${{ inputs.base }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
       run: |
+        if [ -z "$BASE" ] && [ -n "$PR_BASE" ]; then
+          if git rev-parse -q --verify 'HEAD^2' >/dev/null; then BASE='HEAD^1'; else BASE=$PR_BASE; fi
+        fi
         if [ -z "$BASE" ]; then echo "gate-files: no PR base - skipped"; exit 0; fi
         python3 "$GITHUB_ACTION_PATH/gate_files.py" . --base "$BASE" --github

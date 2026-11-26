@@ -27,8 +27,9 @@ class Repo:
         if git:
             self.git("init", "-q", "-b", "main")
 
-    def git(self, *args: str) -> None:
+    def git(self, *args: str) -> "Repo":
         subprocess.run(["git", "-C", str(self.root), *args], env=ENV, check=True, capture_output=True)
+        return self
 
     def write(self, rel: str, text: str = "x\n") -> "Repo":
         (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -129,6 +130,15 @@ class LayoutTest(unittest.TestCase):
         self.assert_report(r, 3, "pkg/a/.claude/skills/ is a directory",
                            "legacy directory pkg/b/.agent/ - rename to pkg/b/.agents/", "no symlink pkg/c/.claude/skills")
 
+    def test_missing_root_agents_md_is_touched_by_new_agent_files(self):
+        r = self.repo().write("README.md").commit()
+        r.git("switch", "-q", "-c", "pr")
+        r.write(".agents/skills/a/SKILL.md", "---\nname: a\ndescription: d\n---\n").link(".claude/skills", "../.agents/skills")
+        r.commit()
+        code, out = r.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("error: no AGENTS.md in the root", out)
+
     def test_dangling_link_and_symlinked_claude_md(self):
         r = self.repo().write("AGENTS.md").link(".claude/skills", "../.agents/skills").link("CLAUDE.md", "AGENTS.md")
         self.assert_report(r, 2, "dangling symlink", "CLAUDE.md - a symlink")
@@ -210,9 +220,53 @@ class BudgetTest(unittest.TestCase):
         self.assertIn("Pliki agentów", summary.read_text(encoding="utf-8"))
 
     def test_base_not_fetched(self):
-        code, out = self.r.check("--base", "0" * 40)
+        code, out = self.r.check("--base", "0" * 40, "--mode", "enforce")
         self.assertEqual(code, 2)
         self.assertIn("fetch-depth: 0", out)
+        code, out = self.r.check("--base", "0" * 40)  # observe mode never fails the job
+        self.assertEqual(code, 0, out)
+        self.assertIn("report only (observe mode)", out)
+
+    def test_symlinked_instructions_are_measured(self):
+        self.r.write("docs/agents.md", "z" * 20_000).git("rm", "-q", "AGENTS.md")
+        self.r.link("AGENTS.md", "docs/agents.md").commit()
+        code, out = self.r.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("AGENTS.md: 20000 B", out)
+
+    def test_target_of_symlinked_instructions_counts_as_touched(self):
+        self.r.write("docs/agents.md", "# a\n").git("rm", "-q", "AGENTS.md")
+        self.r.link("AGENTS.md", "docs/agents.md").commit()
+        self.r.git("switch", "-q", "-c", "pr2")
+        self.r.write("docs/agents.md", "z" * 20_000).commit()
+        code, out = self.r.check("--base", "pr", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+
+    def test_frontmatter_edge_cases(self):
+        long = "d" * 201
+        cases = {
+            "indented --- inside a block": (f"---\nname: a\ndescription: |\n  a\n  ---\n  {long}\n---\n", 1),
+            "BOM": (f"\ufeff---\nname: a\ndescription: {long}\n---\n", 1),
+            "comment after a plain value": ("---\nname: a\ndescription: short # " + "c" * 300 + "\n---\n", 0),
+            "comment after a quoted value": ("---\nname: a\ndescription: \"it's\" # isn't \"" + "c" * 300 + "\"\n---\n", 0),
+            "double-quoted escapes": ("---\nname: a\ndescription: \"" + "\\u00e9" * 50 + "\"\n---\n", 0),
+            "quoted key": (f"---\nname: a\n\"description\": {long}\n---\n", 1),
+        }
+        for name, (text, expected) in cases.items():
+            with self.subTest(name):
+                self.r.write(".agents/skills/a/SKILL.md", text)
+                code, out = self.r.check("--base", "main", "--mode", "enforce")
+                self.assertEqual(code, expected, out)
+
+    def test_pr_merge_commit_with_base_moved(self):
+        """Checkout of refs/pull/N/merge: --base HEAD^1 counts only the PR's own changes."""
+        self.r.write("README.md", "pr\n").commit()
+        self.r.git("switch", "-q", "main")
+        self.r.write("CLAUDE.md", "q" * 20_000).commit()  # merged to main after the PR branched
+        self.r.git("merge", "-q", "--no-ff", "-m", "merge", "pr")
+        code, out = self.r.check("--base", "HEAD^1", "--mode", "enforce")
+        self.assertEqual(code, 0, out)
+        self.assertIn("notice: CLAUDE.md", out)
 
     def test_self_test(self):
         result = subprocess.run([sys.executable, str(CHECKER), "--self-test"], env=ENV, capture_output=True, text=True)

@@ -4,3 +4,4 @@ paths:
   .github/workflows/**/*.yml:
     ignore:
       - 'specifying action "\$/[^"]+" in invalid format'
+      - 'reusable workflow call "\$/[^"]+" at "uses" is not following the format'
