@@ -1,0 +1,133 @@
+# Changed files of a PR and one output per path set named by the calling repository (infra #228).
+# Call: uses: karpiq24/platform-ci/.github/workflows/changes.yml@<sha>
+#   with:
+#     filters: |
+#       backend: src/ pyproject.toml uv.lock
+#       frontend: web/ package.json package-lock.json
+# then in a later job: if: fromJSON(needs.changes.outputs.sets).backend
+# Pattern rules (the same as `docs-paths` in test.yml): patterns are separated by spaces; one ending with "/" is a
+# directory prefix; any other is a bash glob matched against the whole path, where `*` also crosses "/"
+# (`*.md` = Markdown anywhere, `docs/*.png` = PNG files anywhere under docs/).
+# Scope: on a pull_request the files the PR changes - `git diff HEAD^1...HEAD` of the merge commit GitHub checks out
+# (diff from the merge base with the target branch as merged; renames count as delete + add). Any other event (push to
+# the default branch, workflow_dispatch, schedule) = everything: all = true and every set = true.
+# Only git and jq on the runner - no third-party actions.
+name: changes
+on:
+  workflow_call:
+    inputs:
+      filters:
+        description: 'one set per line: "<name>: <pattern> <pattern> ..."; names [a-z0-9_-]; empty lines and # comments are ignored'
+        type: string
+        default: ""
+      runs-on:
+        description: runner (JSON) from the repo variable CI_RUNS_ON, e.g. '["self-hosted","devbox"]'; default ubuntu-latest
+        type: string
+        default: '"ubuntu-latest"'
+    outputs:
+      all:
+        description: '"true" when everything counts as changed (not a pull_request; the PR diff failed, is empty or has over 3000 files)'
+        value: ${{ jobs.changes.outputs.all }}
+      sets:
+        description: 'JSON object {"<name>": true|false} - fromJSON(needs.<job>.outputs.sets).<name>'
+        value: ${{ jobs.changes.outputs.sets }}
+      files:
+        description: JSON array of changed paths (empty when all = true)
+        value: ${{ jobs.changes.outputs.files }}
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    outputs:
+      all: ${{ steps.match.outputs.all }}
+      sets: ${{ steps.match.outputs.sets }}
+      files: ${{ steps.match.outputs.files }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          # the merge commit and its parents: enough for HEAD^1...HEAD. No filter/sparse-checkout: on a self-hosted
+          # runner the next job reuses this .git, and a partial clone without credentials breaks its git commands
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Match changed files against the sets
+        id: match
+        env:
+          FILTERS: ${{ inputs.filters }}
+        run: |
+          set -euo pipefail
+          set -f # patterns are split by the shell - never expand them against the work tree
+          # path_matches PATH PATTERN... - true when PATH matches any pattern (rules in the header).
+          # shellcheck disable=SC2053 # the unquoted right-hand side is the glob match
+          path_matches() {
+            local path=$1 pattern; shift
+            for pattern in "$@"; do
+              if [[ $pattern == */ ]]; then [[ $path == "$pattern"* ]] && return 0
+              else [[ $path == $pattern ]] && return 0; fi # unquoted: glob match
+            done
+            return 1
+          }
+          names=(); declare -A patterns=()
+          while IFS= read -r line || [ -n "$line" ]; do
+            line=${line%%#*}
+            [[ $line =~ ^[[:space:]]*$ ]] && continue
+            [[ $line =~ ^[[:space:]]*([a-z0-9_-]+)[[:space:]]*:[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]] \
+              || { echo "::error::changes: bad filters line: $line"; exit 1; }
+            name=${BASH_REMATCH[1]}
+            [ -z "${patterns[$name]+x}" ] || { echo "::error::changes: set '$name' is defined twice"; exit 1; }
+            names+=("$name"); patterns[$name]=${BASH_REMATCH[2]}
+          done <<< "$FILTERS"
+
+          all=true; files=()
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # fail open to "everything": a diff that cannot be read, is empty or too big for a job output never
+            # skips work
+            if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -ne 3 ]; then
+              echo "::warning::changes: HEAD is not a PR merge commit - treating everything as changed"
+            elif ! git diff --name-only -z --no-renames HEAD^1...HEAD > "$RUNNER_TEMP/changed-files"; then
+              echo "::warning::changes: git diff failed - treating everything as changed"
+            else
+              mapfile -d '' files < "$RUNNER_TEMP/changed-files"
+              if [ "${#files[@]}" -eq 0 ]; then echo "::warning::changes: empty diff - treating everything as changed"
+              elif [ "${#files[@]}" -gt 3000 ]; then
+                echo "::warning::changes: ${#files[@]} changed files (over 3000) - treating everything as changed"; files=()
+              else all=false; fi
+            fi
+          fi
+
+          sets='{}'; summary_rows=()
+          for name in "${names[@]}"; do
+            hit=$all; first=""
+            if [ "$all" = false ]; then
+              read -r -a pats <<< "${patterns[$name]}"
+              for file in "${files[@]}"; do
+                if path_matches "$file" "${pats[@]}"; then hit=true; first=$file; break; fi
+              done
+            fi
+            sets=$(jq -c --arg n "$name" --argjson v "$hit" '. + {($n): $v}' <<< "$sets")
+            summary_rows+=("| \`$name\` | $hit | ${first:+\`$first\`} |")
+          done
+          files_json=$(printf '%s\0' "${files[@]}" | jq -cRs 'split("\u0000") | map(select(length > 0))')
+          {
+            echo "all=$all"
+            echo "sets=$sets"
+            echo "files=$files_json"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            if [ "$all" = true ]; then echo "### changes: everything ($GITHUB_EVENT_NAME)"
+            else echo "### changes: ${#files[@]} changed files"; fi
+            if [ "${#names[@]}" -gt 0 ]; then
+              printf '\n| Set | Changed | First match |\n|---|---|---|\n'
+              printf '%s\n' "${summary_rows[@]}"
+            fi
+            if [ "${#files[@]}" -gt 0 ]; then
+              printf '\n<details><summary>Files</summary>\n\n'
+              printf -- "- \`%s\`\n" "${files[@]:0:300}"
+              [ "${#files[@]}" -le 300 ] || echo "- ... and $(( ${#files[@]} - 300 )) more"
+              printf '\n</details>\n'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "all=$all sets=$sets files=${#files[@]}"
