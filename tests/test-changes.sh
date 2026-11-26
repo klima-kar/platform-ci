@@ -80,6 +80,20 @@ rc=0; FILTERS='bad line' run_step match.sh pull_request || rc=$?; check "bad fil
 rc=0; FILTERS=$'a: x\na: y' run_step match.sh pull_request || rc=$?; check "duplicate set fails" 1 "$rc"
 FILTERS='' run_step match.sh pull_request; check "no filters: empty sets" '{}' "$(out sets)"
 
+repo
+run_step match.sh pull_request
+check "empty diff: everything" '{"backend":true,"frontend":true,"docs":true}' "$(out sets)"
+
+repo src/app.py
+mkdir -p "$TMP/shim"
+# shellcheck disable=SC2016 # $1 and $@ belong to the shim
+printf '#!/bin/sh\n[ "$1" = diff ] && exit 128\nexec %s "$@"\n' "$(command -v git)" > "$TMP/shim/git"
+chmod +x "$TMP/shim/git"
+PATH="$TMP/shim:$PATH" run_step match.sh pull_request
+check "failed diff: everything" true "$(out all)"
+PATH="$TMP/shim:$PATH" DOCS_PATHS='*' run_step scope.sh pull_request
+check "failed diff: tests run" false "$(out docs-only)"
+
 # test.yml scope: documentation only?
 export DOCS_PATHS='*.md docs/ LICENSE'
 repo docs/new.md README.md LICENSE
