@@ -1,0 +1,74 @@
+# Checks of platform-ci itself (infra#228): unit and sensitivity tests of the actions' scripts, the actions run on this
+# repository, actionlint (workflows) and zizmor (workflows and composite actions).
+# New gates start in observe mode (LINT_MODE: observe): findings are annotations and a job summary line, the job
+# passes. Switch to enforce in a PR after the observation period. The unit tests block from the start.
+# Security: `pull_request` (not _target) - PR code runs with a read-only token and no secrets; the token is not kept in
+# .git (persist-credentials: false). Tools are pinned by version and verified by SHA256 before running.
+# Runner: repository variable CI_RUNS_ON (JSON); without it ubuntu-latest. The runner needs python3, git, curl, tar.
+name: checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  checks:
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    env:
+      LINT_MODE: observe
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+      ZIZMOR_VERSION: 1.31.1
+      ZIZMOR_SHA256: d185f726bdaf92df78273217dfdd24ebcd6b0ef48cf3ce776ff5762b6e138c99
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # merge-base with the PR base (agents, gate-files)
+          persist-credentials: false
+      - name: unit and sensitivity tests (tests/)
+        run: python3 -m unittest discover -s tests -v
+      - name: agents (this repository)
+        if: ${{ !cancelled() }}
+        uses: $/actions/agents
+      - name: gate files
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: $/actions/gate-files
+      - name: actionlint (.github/workflows)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          tool_dir="$RUNNER_TEMP/actionlint"; mkdir -p "$tool_dir"
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -sSfLo "$tool_dir/$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+          echo "$ACTIONLINT_SHA256  $tool_dir/$archive" | sha256sum -c -
+          tar -xzf "$tool_dir/$archive" -C "$tool_dir" actionlint
+          level=error; [ "$LINT_MODE" = enforce ] || level=warning
+          rc=0
+          "$tool_dir/actionlint" -format "{{range \$e := .}}::$level file={{\$e.Filepath}},line={{\$e.Line}},col={{\$e.Column}},title=actionlint::{{\$e.Message}}\\n{{end}}" \
+            .github/workflows/*.yml || rc=$?
+          if [ "$rc" != 0 ]; then
+            [ "$LINT_MODE" = enforce ] && exit "$rc"
+            echo "- :warning: actionlint: problems found (observe mode, job passes) - see the annotations" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: zizmor (workflows and actions)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }} # online audits (impostor commits, known vulnerable actions); read-only token
+        run: |
+          set -euo pipefail
+          tool_dir="$RUNNER_TEMP/zizmor"; mkdir -p "$tool_dir"
+          archive="zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          curl -sSfLo "$tool_dir/$archive" "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/$archive"
+          echo "$ZIZMOR_SHA256  $tool_dir/$archive" | sha256sum -c -
+          tar -xzf "$tool_dir/$archive" -C "$tool_dir" zizmor
+          rc=0
+          "$tool_dir/zizmor" --format github . || rc=$?
+          if [ "$rc" != 0 ]; then
+            [ "$LINT_MODE" = enforce ] && exit "$rc"
+            echo "- :warning: zizmor: findings (observe mode, job passes) - see the annotations" >> "$GITHUB_STEP_SUMMARY"
+          fi
