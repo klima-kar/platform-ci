@@ -57,7 +57,7 @@ jobs:
             return 1
           }
           docs_only=false
-          read -r -a pats <<< "$DOCS_PATHS"
+          read -r -d '' -a pats <<< "$DOCS_PATHS" || true # every line, not only the first
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${#pats[@]}" -gt 0 ] \
             && [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ] \
             && git diff --name-only -z --no-renames HEAD^1...HEAD > "$RUNNER_TEMP/changed-files"; then
@@ -83,7 +83,7 @@ jobs:
         if: steps.scope.outputs.docs-only != 'true'
         run: |
           set -o pipefail
-          t0=$(date +%s%3N); trap 'echo "build $t0 $(date +%s%3N) $?" >> "$RUNNER_TEMP/step-times"' EXIT
+          t0=$(date +%s%3N); trap 'rc=$?; echo "build $t0 $(date +%s%3N) $rc" >> "$RUNNER_TEMP/step-times"' EXIT
           svc=$(docker compose --profile '*' -f "$CF" config --format json | jq -r '."x-platform".test // "test"')
           [ -n "$svc" ] || { echo "::error::no test service in $CF"; exit 1; }
           echo "svc=$svc" >> "$GITHUB_OUTPUT"
@@ -95,13 +95,13 @@ jobs:
         env:
           SVC: ${{ steps.build.outputs.svc }}
         run: |
-          t0=$(date +%s%3N); trap 'echo "tests $t0 $(date +%s%3N) $?" >> "$RUNNER_TEMP/step-times"' EXIT
+          t0=$(date +%s%3N); trap 'rc=$?; echo "tests $t0 $(date +%s%3N) $rc" >> "$RUNNER_TEMP/step-times"' EXIT
           # --build stays: images of other services the tests depend on are built here (cache hit for $SVC)
           docker compose -p "$PROJ" -f "$CF" run --rm --build -T "$SVC"
       - name: Cleanup
         if: always() && steps.scope.outputs.docs-only != 'true'
         run: |
-          t0=$(date +%s%3N); trap 'echo "cleanup $t0 $(date +%s%3N) $?" >> "$RUNNER_TEMP/step-times"' EXIT
+          t0=$(date +%s%3N); trap 'rc=$?; echo "cleanup $t0 $(date +%s%3N) $rc" >> "$RUNNER_TEMP/step-times"' EXIT
           docker compose -p "$PROJ" -f "$CF" down -v --remove-orphans
       - name: Step times
         if: always()
