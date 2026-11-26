@@ -7,7 +7,49 @@ Wspólne workflowy GitHub Actions platformy dev Klima-Kar (ADR-0001 w repo `infr
 | `test.yml` | PR i push | `contents: read` | `compose.dev.yml` + usługa testów z `x-platform.test` |
 | `build.yml` | push na gałąź domyślną | `contents: read`, `packages: write` | obraz `ghcr.io/karpiq24/<repo>:sha-<commit>`, wynik: `image`, `digest` |
 | `release-pr.yml` | po `build` | `contents: write`, `pull-requests: write` | PR „Wdrożenie” z gałęzi `deploy/<sha>` zmieniający `deploy/production.yml` |
+| `guards.yml` | PR i push | `contents: read` | kontrola `agents` i uwaga o plikach bramki (niżej) |
+| `checks.yml` | PR i push w `platform-ci` | `contents: read` | własne CI: testy skryptów, `agents`, pliki bramki, `actionlint`, `zizmor` |
 
 Repo projektów wywołują je **po SHA** (szablon `devbox/template/platform.yml` w `infra`). Zmiany tutaj: PR, potem podbicie SHA w projektach.
 Akcje zewnętrzne przypięte po SHA. Dostęp: *Settings → Actions → General → Access: Accessible from repositories owned by karpiq24*.
 Repo zmienia agent infra albo właściciel — **nie** bot devboxa.
+
+## Strażnicy (`guards.yml`, infra#228)
+
+| Akcja | Co sprawdza | Wynik |
+|---|---|---|
+| `actions/agents` ([agents_check.py](actions/agents/agents_check.py)) | budżet kontekstu: `AGENTS.md`/`CLAUDE.md` ≤ 10 000 B, `description` skilla ≤ 200 znaków (oraz `name`); układ plików agentów jak `agents-check` w infra | **kto dotyka, ten naprawia:** błąd tylko dla plików zmienionych w PR, reszta to uwagi. Najpierw test czułości (`--self-test`) |
+| `actions/gate-files` ([gate_files.py](actions/gate-files/gate_files.py)) | PR zmienia pliki własnej bramki: plik bazowy zapadki, wyjątki, hooki, `REVIEW.md`, komenda weryfikacji, workflowy oraz lista repo `.github/gate-files` (czytana z gałęzi bazowej) | ostrzeżenie i sekcja w podsumowaniu; nigdy nie blokuje |
+
+- **Tryb obserwacji:** nowe bramki startują z `agents-mode: observe` (problem w zmienionym pliku = ostrzeżenie) i `LINT_MODE: observe` w `checks.yml`. Przejście na `enforce` to osobny PR po okresie obserwacji.
+- **Skrypty z gałęzi bazowej:** `guards.yml` woła akcje przez `uses: $/actions/...` (to samo repo i SHA, które przypiął wywołujący), więc PR projektu nie zmieni kontroli, która go ocenia. Wymaga runnera ≥ 2.336.0.
+- **Wywołanie w repo projektu** (obok `test`, wymaga `actions/checkout` z `fetch-depth: 0` — robi to `guards.yml`):
+
+```yaml
+  guards:
+    uses: karpiq24/platform-ci/.github/workflows/guards.yml@<sha>
+    with:
+      runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-latest"' }}
+    permissions:
+      contents: read
+```
+
+- **Repo publiczne** (OotD, klimakar-website) nie wywołają prywatnego `platform-ci`: kopiują skrypt (samodzielny, Python 3.9+ i git) do `.github/scripts/agents_check.py` z komentarzem o SHA źródła i uruchamiają **kopię z gałęzi bazowej**:
+
+```yaml
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: agents (script from the base branch)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # the first PR adding the copy has no base copy - it runs its own (gate file, the reviewer checks it)
+          git show "$BASE:.github/scripts/agents_check.py" > "$RUNNER_TEMP/agents_check.py" 2>/dev/null \
+            || cp .github/scripts/agents_check.py "$RUNNER_TEMP/agents_check.py"
+          python3 "$RUNNER_TEMP/agents_check.py" --self-test
+          python3 "$RUNNER_TEMP/agents_check.py" . --base "$BASE" --github
+```
+
+- **Testy:** `python3 -m unittest discover -s tests` (syntetyczne repo, bez sieci); lokalnie: `python3 actions/agents/agents_check.py <repo> [--base origin/main]`.

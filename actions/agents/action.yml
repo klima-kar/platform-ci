@@ -1,0 +1,27 @@
+# Agent files check (agents_check.py): context budget (AGENTS.md/CLAUDE.md <= 10 000 B, skill description <= 200
+# characters) and layout (runbooks/agents-md.md in infra). "Who touches, fixes": only problems in files the PR changes
+# count; the rest are notices. The sensitivity self-test runs first - a checker that no longer trips fails the job.
+# Caller: actions/checkout with fetch-depth: 0 (merge-base with the PR base), then
+#   - uses: karpiq24/platform-ci/actions/agents@<sha>
+# The script comes from this pinned SHA, never from the PR. Public repositories: see README.md (vendored copy).
+name: agents
+description: Agent files - context budget and layout, who touches fixes
+inputs:
+  mode:
+    description: observe (problems in touched files are warnings, job passes) or enforce (they fail the job)
+    default: observe
+  base:
+    description: base commit of the change; empty (push) = report only
+    default: ${{ github.event.pull_request.base.sha }}
+runs:
+  using: composite
+  steps:
+    - name: agents - sensitivity self-test
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/agents_check.py" --self-test
+    - name: agents - budget and layout
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        BASE: ${{ inputs.base }}
+      run: python3 "$GITHUB_ACTION_PATH/agents_check.py" . ${BASE:+--base "$BASE"} --mode "$MODE" --github

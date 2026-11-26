@@ -1,0 +1,21 @@
+# Gate files notice (gate_files.py): a PR that edits its own gate (baseline, exceptions, hooks, REVIEW.md, verification
+# command, workflows, plus the repository's .github/gate-files read from the base commit) gets a warning annotation and
+# a section in the job summary. Never fails. Runs only on pull_request (needs the PR base).
+# Caller: actions/checkout with fetch-depth: 0, then
+#   - uses: karpiq24/platform-ci/actions/gate-files@<sha>
+name: gate-files
+description: Notice when a PR edits the files of its own gate
+inputs:
+  base:
+    description: base commit of the change; empty (push) = skipped
+    default: ${{ github.event.pull_request.base.sha }}
+runs:
+  using: composite
+  steps:
+    - name: gate files
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+      run: |
+        if [ -z "$BASE" ]; then echo "gate-files: no PR base - skipped"; exit 0; fi
+        python3 "$GITHUB_ACTION_PATH/gate_files.py" . --base "$BASE" --github

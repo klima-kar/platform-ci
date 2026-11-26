@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Tests of actions/gate-files/gate_files.py on synthetic repositories (no network).
+
+Run: python3 -m unittest discover -s tests
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent.parent / "actions" / "gate-files" / "gate_files.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import gate_files  # noqa: E402
+
+ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+       "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+       "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+ENV.pop("GITHUB_STEP_SUMMARY", None)
+
+
+class GlobTest(unittest.TestCase):
+    def test_globs(self):
+        cases = [
+            ("REVIEW.md", "REVIEW.md", True), ("REVIEW.md", "pkg/REVIEW.md", True), ("REVIEW.md", "REVIEW.md.bak", False),
+            ("*baseline*", "mypy-baseline.txt", True), ("*baseline*", "deep/dir/.ruff_baseline.json", True),
+            (".github/workflows/**", ".github/workflows/ci.yml", True), (".github/workflows/**", "x/.github/workflows/a", False),
+            ("bin/verify*", "bin/verify", True), ("bin/verify*", "src/bin/verify", False),
+            ("**/skills/verify/**", ".agents/skills/verify/SKILL.md", True), ("**/skills/verify/**", "skills/verify/a", True),
+            (".claude/settings.json", ".claude/settings.local.json", False), ("src/*.py", "src/a/b.py", False),
+        ]
+        for pattern, path, expected in cases:
+            with self.subTest(pattern=pattern, path=path):
+                self.assertEqual(bool(gate_files.glob_to_regex(pattern).match(path)), expected)
+
+
+class GateFilesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "r"
+        self.root.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.write("README.md").write(".github/gate-files", "# project gate files\nlint/rules.toml\n").commit()
+        self.git("switch", "-q", "-c", "pr")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", "-C", str(self.root), *args], env=ENV, check=True, capture_output=True)
+
+    def write(self, rel: str, text: str = "x\n") -> "GateFilesTest":
+        (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / rel).write_text(text, encoding="utf-8")
+        return self
+
+    def commit(self) -> "GateFilesTest":
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+        return self
+
+    def run_script(self, *args: str, env: dict | None = None) -> tuple[int, str]:
+        result = subprocess.run([sys.executable, str(SCRIPT), str(self.root), "--base", "main", *args],
+                                env=env or ENV, capture_output=True, text=True, check=False)
+        return result.returncode, result.stdout + result.stderr
+
+    def test_no_gate_files(self):
+        self.write("src/app.py").commit()
+        code, out = self.run_script()
+        self.assertEqual(code, 0)
+        self.assertIn("0 gate file(s) changed", out)
+
+    def test_sensitivity_default_and_repo_patterns(self):
+        """Each kind must be flagged - a check that never fires is worse than none."""
+        for rel in ("REVIEW.md", "mypy-baseline.txt", ".gitleaksignore", ".claude/settings.json", "bin/verify",
+                    ".github/workflows/ci.yml", "lint/rules.toml", "src/app.py"):
+            self.write(rel)
+        self.commit()
+        code, out = self.run_script("--github")
+        self.assertEqual(code, 0, out)
+        self.assertIn("7 gate file(s) changed", out)
+        for rel, category in (("REVIEW.md", "review rules"), ("mypy-baseline.txt", "ratchet baseline"),
+                              (".gitleaksignore", "exceptions"), (".claude/settings.json", "hooks"),
+                              ("bin/verify", "verification command"), (".github/workflows/ci.yml", "CI"),
+                              ("lint/rules.toml", "this repository")):
+            self.assertIn(f"::warning file={rel},title=gate file::this change edits a gate file ({category}", out)
+        self.assertNotIn("src/app.py", out)
+
+    def test_repo_list_is_read_from_base(self):
+        """A PR that removes its file from .github/gate-files is still flagged (and the list edit itself too)."""
+        self.write(".github/gate-files", "# emptied\n").write("lint/rules.toml").commit()
+        code, out = self.run_script()
+        self.assertIn("warning: lint/rules.toml", out)
+        self.assertIn("warning: .github/gate-files", out)
+        self.assertEqual(code, 0)
+
+    def test_repo_list_added_in_the_pr_does_not_count_yet(self):
+        self.write(".github/gate-files", "new/*.cfg\n").write("new/a.cfg").commit()
+        code, out = self.run_script()
+        self.assertNotIn("new/a.cfg", out)
+
+    def test_summary(self):
+        self.write("REVIEW.md").commit()
+        summary = Path(self.tmp.name) / "summary.md"
+        code, _ = self.run_script("--github", env={**ENV, "GITHUB_STEP_SUMMARY": str(summary)})
+        self.assertEqual(code, 0)
+        text = summary.read_text(encoding="utf-8")
+        self.assertIn("PR zmienia pliki własnej bramki", text)
+        self.assertIn("| `REVIEW.md` | review rules |", text)
+
+    def test_base_not_fetched(self):
+        result = subprocess.run([sys.executable, str(SCRIPT), str(self.root), "--base", "0" * 40], env=ENV,
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("fetch-depth: 0", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
