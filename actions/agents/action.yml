@@ -2,7 +2,7 @@
 # characters) and layout (runbooks/agents-md.md in infra). "Who touches, fixes": only problems in files the PR changes
 # count; the rest are notices. The sensitivity self-test runs first - a checker that no longer trips fails the job.
 # Caller: actions/checkout with fetch-depth: 0 (merge-base with the PR base), then
-#   - uses: karpiq24/platform-ci/actions/agents@<sha>
+#   - uses: klima-kar/platform-ci/actions/agents@<sha>
 # The script comes from this pinned SHA, never from the PR. Public repositories: see README.md (vendored copy).
 name: agents
 description: Agent files - context budget and layout, who touches fixes

@@ -6,15 +6,16 @@ Wspólne workflowy GitHub Actions platformy dev Klima-Kar (ADR-0001 w repo `infr
 |---|---|---|---|
 | `test.yml` | PR i push | `contents: read` | `compose.dev.yml` + usługa testów z `x-platform.test`; wejście `docs-paths` — PR zmieniający tylko te ścieżki kończy się na zielono bez budowy i testów; czasy kroków w podsumowaniu przebiegu |
 | `changes.yml` | PR (push i inne = wszystko) | `contents: read` | zmienione pliki PR i wyjście `sets` (`fromJSON(needs.changes.outputs.sets).<zestaw>`) dla zestawów ścieżek z wejścia `filters` |
-| `build.yml` | push na gałąź domyślną | `contents: read`, `packages: write` | obraz `ghcr.io/karpiq24/<repo>:sha-<commit>`, wynik: `image`, `digest` |
+| `build.yml` | push na gałąź domyślną | `contents: read`, `packages: write`, `pull-requests: read` | obraz `ghcr.io/klima-kar/<repo>:sha-<commit>`, wynik: `image`, `digest`; BuildKit: lokalny demon Dockera na runnerze self-hosted (VM `ci-runner`), zdalny (`buildkit`) albo buildx z cache GHA na `ubuntu-latest`; potem retencja GHCR (`prune-keep`, niżej) |
 | `release-pr.yml` | po `build` | `contents: write`, `pull-requests: write` | PR „Wdrożenie” z gałęzi `deploy/<sha>` zmieniający `deploy/production.yml` |
 | `guards.yml` | PR i push | `contents: read` | kontrola `agents` i uwaga o plikach bramki (niżej) |
 | `checks.yml` | PR i push w `platform-ci` | `contents: read` | własne CI: testy skryptów, `agents`, pliki bramki, `actionlint`, `zizmor` |
 
 Repo projektów wywołują je **po SHA** (szablon `devbox/template/platform.yml` w `infra`). Zmiany tutaj: PR, potem podbicie SHA w projektach.
-Akcje zewnętrzne przypięte po SHA. Dostęp: *Settings → Actions → General → Access: Accessible from repositories owned by karpiq24*.
+Akcje zewnętrzne przypięte po SHA. Dostęp: *Settings → Actions → General → Access: Accessible from repositories in the 'klima-kar' organization*.
 Wzorce ścieżek (`filters`, `docs-paths`): oddzielone spacjami; zakończony `/` = katalog z podkatalogami; inne = glob bash dopasowany do całej ścieżki, `*` przechodzi przez `/` (`*.md` = Markdown w całym repo).
 Test lokalny dopasowania (bez CI w tym repo): `bash tests/test-changes.sh`.
+**Retencja GHCR (`build.yml`, wejście `prune-keep`, domyślnie `10`, `0` = wyłączone):** po udanym pushu zostaje N najnowszych wersji z tagiem oraz digesty, na których produkcja działa albo do których wraca (właśnie zbudowany, `deploy/production.yml` z 5 ostatnich zmian na gałęzi i z otwartych gałęzi `deploy/*`); starsze wersje z tagiem i wersje bez tagu starsze niż 24 h są usuwane. Pakiety publiczne są pomijane. Błąd API (np. 403 — repo bez roli *Admin* w *Package settings → Manage Actions access*) to tylko ostrzeżenie: krok nigdy nie psuje budowania.
 Repo zmienia agent infra albo właściciel — **nie** bot devboxa.
 
 ## Strażnicy (`guards.yml`, infra#228)
@@ -30,7 +31,7 @@ Repo zmienia agent infra albo właściciel — **nie** bot devboxa.
 
 ```yaml
   guards:
-    uses: karpiq24/platform-ci/.github/workflows/guards.yml@<sha>
+    uses: klima-kar/platform-ci/.github/workflows/guards.yml@<sha>
     with:
       runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-latest"' }}
     permissions:

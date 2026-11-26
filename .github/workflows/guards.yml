@@ -7,7 +7,7 @@
 # from the PR. Starts in observe mode: problems in touched files are warnings; agents-mode: enforce makes them fail.
 # Call from a project repository:
 #   guards:
-#     uses: karpiq24/platform-ci/.github/workflows/guards.yml@<sha>
+#     uses: klima-kar/platform-ci/.github/workflows/guards.yml@<sha>
 #     with:
 #       runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-latest"' }}
 #     permissions:

@@ -1,5 +1,5 @@
 # Changed files of a PR and one output per path set named by the calling repository (infra #228).
-# Call: uses: karpiq24/platform-ci/.github/workflows/changes.yml@<sha>
+# Call: uses: klima-kar/platform-ci/.github/workflows/changes.yml@<sha>
 #   with:
 #     filters: |
 #       backend: src/ pyproject.toml uv.lock

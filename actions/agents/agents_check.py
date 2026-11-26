@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent files check: context budget and layout (runbooks/agents-md.md and jakosc-projektow.md E in karpiq24/infra).
+"""Agent files check: context budget and layout (runbooks/agents-md.md and jakosc-projektow.md E in klima-kar/infra).
 
 Budget: every instruction file (AGENTS.md, CLAUDE.md, CLAUDE.local.md, GEMINI.md) <= 10 000 bytes; every skill
 (<dir>/skills/<name>/SKILL.md) has `name` and `description` in its frontmatter, description <= 200 characters.
