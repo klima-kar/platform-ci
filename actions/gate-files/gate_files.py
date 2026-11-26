@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate files notice: a change that edits the files of its own gate says so (jakosc-projektow.md C in karpiq24/infra).
+"""Gate files notice: a change that edits the files of its own gate says so (jakosc-projektow.md C in klima-kar/infra).
 
 Gate files = what decides whether a change passes: ratchet baselines, exception/allow lists, hooks, REVIEW.md, the
 verification command, CI workflows. A PR touching them gets a warning annotation and a section in

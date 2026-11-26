@@ -1,5 +1,5 @@
 # Tests of a platform project (ADR-0001 §4.6): compose.dev.yml + the test service named in x-platform.test.
-# Call from a project repo: uses: karpiq24/platform-ci/.github/workflows/test.yml@<sha>
+# Call from a project repo: uses: klima-kar/platform-ci/.github/workflows/test.yml@<sha>
 # docs-paths (infra #228): on a pull_request whose every changed file matches these patterns (documentation only) the
 # job skips the build and the tests and still ends green - required checks and deploy verify need a finished job, not a
 # skipped one. Pushes and other events always test. Pattern rules: the same as `filters` in changes.yml.
