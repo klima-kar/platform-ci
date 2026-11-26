@@ -1,11 +1,11 @@
 ## Co i dlaczego
 
-<!-- Co się zmienia i z jakiego powodu. Sprawa: Refs karpiq24/infra#N. -->
+<!-- Co się zmienia i z jakiego powodu. Sprawa: Refs klima-kar/infra#N. -->
 
 ## Jak sprawdzone
 
 <!-- Obowiązkowe. `actionlint` / `zizmor` (jeśli uruchomione) i przebieg zmienionego workflowu na repo testowym
-     (np. karpiq24/platform-demo z SHA tej gałęzi): link do przebiegu i co było widać. Jeśli nic nie dało się uruchomić: „brak (powód)”. -->
+     (np. klima-kar/platform-demo z SHA tej gałęzi): link do przebiegu i co było widać. Jeśli nic nie dało się uruchomić: „brak (powód)”. -->
 
 ## Wejścia, uprawnienia i projekty
 
