@@ -20,7 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # git push of deploy/<sha> below needs the token in .git (zizmor artipacked: intended, no artifacts uploaded here)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
       - name: PR Wdrożenie
         env:
           IMAGE: ${{ inputs.image }}
@@ -39,6 +40,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -q -c "$br"
           mkdir -p deploy
+          # the Polish quotes below are text of the generated file, not shell quoting
+          # shellcheck disable=SC1111
           printf '%s\n' \
             "# Wersja produkcyjna — zmieniana WYŁĄCZNIE przez PR „Wdrożenie” (platform-ci release-pr)." \
             "# Scalenie PR = zapis wersji wdrożonej przez agenta infra (deploy run po zgodzie w wątku infra)." \

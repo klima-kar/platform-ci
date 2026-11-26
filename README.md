@@ -8,9 +8,57 @@ Wspólne workflowy GitHub Actions platformy dev Klima-Kar (ADR-0001 w repo `infr
 | `changes.yml` | PR (push i inne = wszystko) | `contents: read` | zmienione pliki PR i wyjście `sets` (`fromJSON(needs.changes.outputs.sets).<zestaw>`) dla zestawów ścieżek z wejścia `filters` |
 | `build.yml` | push na gałąź domyślną | `contents: read`, `packages: write` | obraz `ghcr.io/karpiq24/<repo>:sha-<commit>`, wynik: `image`, `digest` |
 | `release-pr.yml` | po `build` | `contents: write`, `pull-requests: write` | PR „Wdrożenie” z gałęzi `deploy/<sha>` zmieniający `deploy/production.yml` |
+| `guards.yml` | PR i push | `contents: read` | kontrola `agents` i uwaga o plikach bramki (niżej) |
+| `checks.yml` | PR i push w `platform-ci` | `contents: read` | własne CI: testy skryptów, `agents`, pliki bramki, `actionlint`, `zizmor` |
 
 Repo projektów wywołują je **po SHA** (szablon `devbox/template/platform.yml` w `infra`). Zmiany tutaj: PR, potem podbicie SHA w projektach.
 Akcje zewnętrzne przypięte po SHA. Dostęp: *Settings → Actions → General → Access: Accessible from repositories owned by karpiq24*.
 Wzorce ścieżek (`filters`, `docs-paths`): oddzielone spacjami; zakończony `/` = katalog z podkatalogami; inne = glob bash dopasowany do całej ścieżki, `*` przechodzi przez `/` (`*.md` = Markdown w całym repo).
 Test lokalny dopasowania (bez CI w tym repo): `bash tests/test-changes.sh`.
 Repo zmienia agent infra albo właściciel — **nie** bot devboxa.
+
+## Strażnicy (`guards.yml`, infra#228)
+
+| Akcja | Co sprawdza | Wynik |
+|---|---|---|
+| `actions/agents` ([agents_check.py](actions/agents/agents_check.py)) | budżet kontekstu: `AGENTS.md`/`CLAUDE.md` ≤ 10 000 B, `description` skilla ≤ 200 znaków (oraz `name`); układ plików agentów jak `agents-check` w infra | **kto dotyka, ten naprawia:** błąd tylko dla plików zmienionych w PR, reszta to uwagi. Najpierw test czułości (`--self-test`) |
+| `actions/gate-files` ([gate_files.py](actions/gate-files/gate_files.py)) | PR zmienia pliki własnej bramki: plik bazowy zapadki, wyjątki, hooki, `REVIEW.md`, komenda weryfikacji, workflowy oraz lista repo `.github/gate-files` (czytana z gałęzi bazowej) | ostrzeżenie i sekcja w podsumowaniu; nigdy nie blokuje |
+
+- **Tryb obserwacji:** nowe bramki startują z `agents-mode: observe` (problem w zmienionym pliku = ostrzeżenie) i `LINT_MODE: observe` w `checks.yml`. Przejście na `enforce` to osobny PR po okresie obserwacji.
+- **Skrypty z gałęzi bazowej:** `guards.yml` woła akcje przez `uses: $/actions/...` (to samo repo i SHA, które przypiął wywołujący), więc PR projektu nie zmieni kontroli, która go ocenia; własne PR-y `platform-ci` uruchamiają kopie skryptów z `HEAD^1` (`checks.yml`). Zmienione pliki = różnica względem `HEAD^1` checkoutu scalenia PR od GitHuba (tylko zmiany PR, nawet gdy gałąź bazowa poszła dalej); przy innym checkoucie — względem SHA bazy PR. Wymaga runnera ≥ 2.336.0.
+- **Wywołanie w repo projektu** (obok `test`, wymaga `actions/checkout` z `fetch-depth: 0` — robi to `guards.yml`):
+
+```yaml
+  guards:
+    uses: karpiq24/platform-ci/.github/workflows/guards.yml@<sha>
+    with:
+      runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-latest"' }}
+    permissions:
+      contents: read
+```
+
+- **Repo publiczne** (OotD, klimakar-website) nie wywołają prywatnego `platform-ci`: kopiują skrypt (samodzielny, Python 3.9+ i git) do `.github/scripts/agents_check.py` z komentarzem o SHA źródła i uruchamiają **kopię z gałęzi bazowej**:
+
+```yaml
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: agents (script from the base branch)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # HEAD^1 of GitHub's merge checkout (second parent = PR head) = the base branch as merged, else the PR base
+          if [ "$(git rev-parse -q --verify 'HEAD^2' || true)" = "$PR_HEAD" ]; then base='HEAD^1'; else base=$PR_BASE; fi
+          git cat-file -e "$base^{commit}"
+          f=.github/scripts/agents_check.py
+          # the first PR adding the copy has none on the base - it runs its own (gate file, the reviewer checks it)
+          if git cat-file -e "$base:$f" 2>/dev/null; then git show "$base:$f" > "$RUNNER_TEMP/agents_check.py"; else cp "$f" "$RUNNER_TEMP/agents_check.py"; fi
+          python3 "$RUNNER_TEMP/agents_check.py" --self-test
+          python3 "$RUNNER_TEMP/agents_check.py" . --base "$base" --github
+```
+
+- **Testy:** `python3 -m unittest discover -s tests` (syntetyczne repo, bez sieci); lokalnie: `python3 actions/agents/agents_check.py <repo> [--base origin/main]`.
