@@ -139,6 +139,13 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("error: no AGENTS.md in the root", out)
 
+    def test_monorepo_wrong_links_without_agents_skills(self):
+        r = self.repo().write("AGENTS.md").write("pkg/.agents/skills/a/SKILL.md", "---\nname: a\ndescription: d\n---\n")
+        r.link("pkg/.claude/skills", "../.agents/skills").link(".claude/skills", "../.agent/skills")
+        r.link("lib/.claude/skills", "../.agent/skills")
+        self.assert_report(r, 4, ".claude/skills points to ../.agent/skills", "lib/.claude/skills points to ../.agent/skills",
+                           "dangling symlink (no lib/.agents/skills)")
+
     def test_dangling_link_and_symlinked_claude_md(self):
         r = self.repo().write("AGENTS.md").link(".claude/skills", "../.agents/skills").link("CLAUDE.md", "AGENTS.md")
         self.assert_report(r, 2, "dangling symlink", "CLAUDE.md - a symlink")
@@ -257,6 +264,39 @@ class BudgetTest(unittest.TestCase):
                 self.r.write(".agents/skills/a/SKILL.md", text)
                 code, out = self.r.check("--base", "main", "--mode", "enforce")
                 self.assertEqual(code, expected, out)
+
+    def test_symlink_loop_is_reported_not_crashing(self):
+        self.r.git("rm", "-q", "AGENTS.md")
+        self.r.link("AGENTS.md", "AGENTS.md").commit()
+        code, out = self.r.check("--base", "main")
+        self.assertEqual(code, 0, out)
+        self.assertIn("AGENTS.md: a symlink loop", out)
+
+    def test_symlinked_skill_directory(self):
+        self.r.write("docs/s/SKILL.md", "---\nname: s\ndescription: " + "d" * 300 + "\n---\n")
+        self.r.link(".agents/skills/s", "../../docs/s").commit()
+        code, out = self.r.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn(".agents/skills/s/SKILL.md: description has 300 characters", out)
+
+    def test_value_on_the_next_line(self):
+        cases = {
+            "quoted on the next line": ("description:\n  \"short # " + "c" * 250 + "\"\n", 1),
+            "comment then value": ("description:\n  # note\n  " + "c" * 250 + "\n", 1),
+            "comment on the key line": ("description: # note\n  short\n", 0),
+            "only spaces": ('description: "   "\n', 1),
+        }
+        for name, (front, expected) in cases.items():
+            with self.subTest(name):
+                self.r.write(".agents/skills/a/SKILL.md", f"---\nname: a\n{front}---\n")
+                code, out = self.r.check("--base", "main", "--mode", "enforce")
+                self.assertEqual(code, expected, out)
+
+    def test_local_deletion_counts(self):
+        (self.r.root / "AGENTS.md").unlink()
+        code, out = self.r.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("error: no AGENTS.md in the root", out)
 
     def test_pr_merge_commit_with_base_moved(self):
         """Checkout of refs/pull/N/merge: --base HEAD^1 counts only the PR's own changes."""

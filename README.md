@@ -22,7 +22,7 @@ Repo zmienia agent infra albo właściciel — **nie** bot devboxa.
 | `actions/gate-files` ([gate_files.py](actions/gate-files/gate_files.py)) | PR zmienia pliki własnej bramki: plik bazowy zapadki, wyjątki, hooki, `REVIEW.md`, komenda weryfikacji, workflowy oraz lista repo `.github/gate-files` (czytana z gałęzi bazowej) | ostrzeżenie i sekcja w podsumowaniu; nigdy nie blokuje |
 
 - **Tryb obserwacji:** nowe bramki startują z `agents-mode: observe` (problem w zmienionym pliku = ostrzeżenie) i `LINT_MODE: observe` w `checks.yml`. Przejście na `enforce` to osobny PR po okresie obserwacji.
-- **Skrypty z gałęzi bazowej:** `guards.yml` woła akcje przez `uses: $/actions/...` (to samo repo i SHA, które przypiął wywołujący), więc PR projektu nie zmieni kontroli, która go ocenia; własne PR-y `platform-ci` uruchamiają kopie skryptów z `HEAD^1` (`checks.yml`). Zmienione pliki = różnica względem `HEAD^1` checkoutu scalenia PR (tylko zmiany PR, nawet gdy gałąź bazowa poszła dalej). Wymaga runnera ≥ 2.336.0.
+- **Skrypty z gałęzi bazowej:** `guards.yml` woła akcje przez `uses: $/actions/...` (to samo repo i SHA, które przypiął wywołujący), więc PR projektu nie zmieni kontroli, która go ocenia; własne PR-y `platform-ci` uruchamiają kopie skryptów z `HEAD^1` (`checks.yml`). Zmienione pliki = różnica względem `HEAD^1` checkoutu scalenia PR od GitHuba (tylko zmiany PR, nawet gdy gałąź bazowa poszła dalej); przy innym checkoucie — względem SHA bazy PR. Wymaga runnera ≥ 2.336.0.
 - **Wywołanie w repo projektu** (obok `test`, wymaga `actions/checkout` z `fetch-depth: 0` — robi to `guards.yml`):
 
 ```yaml
@@ -42,12 +42,20 @@ Repo zmienia agent infra albo właściciel — **nie** bot devboxa.
           fetch-depth: 0
           persist-credentials: false
       - name: agents (script from the base branch)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          # HEAD^1 of the pull_request merge checkout = the base branch; the first PR adding the copy runs its own
-          git show 'HEAD^1:.github/scripts/agents_check.py' > "$RUNNER_TEMP/agents_check.py" 2>/dev/null \
-            || cp .github/scripts/agents_check.py "$RUNNER_TEMP/agents_check.py"
+          set -euo pipefail
+          # HEAD^1 of GitHub's merge checkout (second parent = PR head) = the base branch as merged, else the PR base
+          if [ "$(git rev-parse -q --verify 'HEAD^2' || true)" = "$PR_HEAD" ]; then base='HEAD^1'; else base=$PR_BASE; fi
+          git cat-file -e "$base^{commit}"
+          f=.github/scripts/agents_check.py
+          # the first PR adding the copy has none on the base - it runs its own (gate file, the reviewer checks it)
+          if git cat-file -e "$base:$f" 2>/dev/null; then git show "$base:$f" > "$RUNNER_TEMP/agents_check.py"; else cp "$f" "$RUNNER_TEMP/agents_check.py"; fi
           python3 "$RUNNER_TEMP/agents_check.py" --self-test
-          python3 "$RUNNER_TEMP/agents_check.py" . --base 'HEAD^1' --github
+          python3 "$RUNNER_TEMP/agents_check.py" . --base "$base" --github
 ```
 
 - **Testy:** `python3 -m unittest discover -s tests` (syntetyczne repo, bez sieci); lokalnie: `python3 actions/agents/agents_check.py <repo> [--base origin/main]`.

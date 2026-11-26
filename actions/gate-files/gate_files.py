@@ -25,7 +25,8 @@ REPO_LIST = ".github/gate-files"
 DEFAULT_PATTERNS: dict[str, list[str]] = {
     "review rules": ["REVIEW.md"],
     "ratchet baseline": ["*baseline*", "*ratchet*"],
-    "exceptions": ["*allowlist*", "*exceptions*", ".gitleaks.toml", ".gitleaksignore", "zizmor.yml", ".zizmor.yml",
+    "exceptions": ["*allowlist*", "*exceptions*.txt", "*exceptions*.json", "*exceptions*.toml", "*exceptions*.yml",
+                   "*exceptions*.yaml", ".gitleaks.toml", ".gitleaksignore", "zizmor.yml", ".zizmor.yml",
                    ".github/actionlint.yaml", ".github/actionlint.yml"],
     "hooks": [".agents/hooks/**", ".claude/hooks/**", ".claude/settings.json", ".agents/hooks.json", ".codex/**",
               ".pre-commit-config.yaml", ".githooks/**", ".husky/**"],
@@ -36,8 +37,9 @@ DEFAULT_PATTERNS: dict[str, list[str]] = {
 
 
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
-    pattern = pattern.strip().lstrip("/").rstrip("/")
-    anchored = "/" in pattern
+    pattern = pattern.strip().rstrip("/")
+    anchored = "/" in pattern  # `/Makefile` = only the root one, as in .gitignore
+    pattern = pattern.lstrip("/")
     out, i = "", 0
     while i < len(pattern):
         if pattern.startswith("**/", i):
@@ -65,7 +67,8 @@ def repo_patterns(repo: Path, base: str) -> list[str]:
     result = git(repo, "show", f"{base}:{REPO_LIST}", check=False)
     if result.returncode != 0:
         return []
-    return [line.strip() for line in result.stdout.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    return [line.strip() for line in result.stdout.splitlines()
+            if line.strip().strip("/") and not line.lstrip().startswith("#")]
 
 
 def changed_files(repo: Path, base: str) -> list[str]:
@@ -99,11 +102,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--github", action="store_true", help="GitHub annotations and $GITHUB_STEP_SUMMARY")
     args = parser.parse_args(argv)
     repo = Path(args.repo)
+    if not repo.is_dir():
+        parser.error(f"not a directory: {repo}")
     try:
         patterns = {**DEFAULT_PATTERNS, f"this repository ({REPO_LIST})": repo_patterns(repo, args.base)}
         hits = match(changed_files(repo, args.base), patterns)
     except RuntimeError as exc:  # never fails the job - a notice that cannot run says so
-        print(f"{'::warning title=gate files::' if args.github else 'warning: '}gate-files: {exc} - skipped")
+        text = f"gate-files: {exc} - skipped"
+        print(f"::warning title=gate files::{escape(text)}" if args.github else f"warning: {text}")
         return 0
     for path, category in hits:
         message = f"this change edits a gate file ({category}) - say so in the PR description; the reviewer checks it"
@@ -119,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
                      "Zmiana nie ocenia samej siebie: opisz w PR, dlaczego te pliki się zmieniają. "  # i18n-pl
                      "Kontrole czytają je z gałęzi bazowej.\n\n| Plik | Rodzaj |\n|---|---|\n")  # i18n-pl
             for path, category in hits:
-                shown = path.replace("|", "/").replace("`", "'")
+                shown = path.replace("|", "/").replace("`", "'").replace("\r", " ").replace("\n", " ")
                 fh.write(f"| `{shown}` | {category} |\n")
             fh.write("\n")
     return 0
