@@ -56,7 +56,7 @@ def list_files(repo: Path) -> list[str]:
     if subprocess.run(["git", "-C", str(repo), "rev-parse", "--is-inside-work-tree"],
                       capture_output=True, check=False).returncode == 0:
         out = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-        return sorted({f for f in out.split("\0") if f})
+        return sorted({f for f in out.split("\0") if f and os.path.lexists(repo / f)})  # minus local deletions
     files = []
     for root, dirs, names in os.walk(repo):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not os.path.islink(os.path.join(root, d))]
@@ -97,12 +97,19 @@ def parse_frontmatter(text: str) -> dict[str, str] | None:
         if not match:
             continue
         key, raw = match.group(1), (match.group(2) or "").strip()
+        if raw.startswith("#"):  # `key: # comment` - the value follows on the next lines
+            raw = ""
         block = []
         while i < len(body) and (not body[i].strip() or body[i][:1] in (" ", "\t")):
             block.append(body[i])
             i += 1
         while block and not block[-1].strip():
             block.pop()
+        if not raw:  # value starts on the next line: skip blank and comment lines, the first other line is the value
+            while block and (not block[0].strip() or block[0].strip().startswith("#")):
+                block.pop(0)
+            if block:
+                raw = block.pop(0).strip()
         if raw[:1] in ("|", ">"):  # block scalar; the header may carry a comment (`>- # text`)
             indent = min((len(b) - len(b.lstrip()) for b in block if b.strip()), default=0)
             parts = [b[indent:] for b in block]
@@ -149,13 +156,20 @@ def check_budget(repo: Path, files: list[str], problems: list[Problem]) -> None:
         name = rel.rsplit("/", 1)[-1]
         parts = rel.split("/")
         is_skill = name == "SKILL.md" and len(parts) >= 3 and parts[-3] == "skills"
+        related = [rel]
+        if len(parts) >= 2 and parts[-2] == "skills" and path.is_symlink() and path.is_dir():
+            # a symlinked skill directory: tools read <link>/SKILL.md - check the target's SKILL.md
+            is_skill, related = True, [rel]
+            rel, path, name, parts = f"{rel}/SKILL.md", path / "SKILL.md", "SKILL.md", [*parts, "SKILL.md"]
         if name not in INSTRUCTION_NAMES and not is_skill:
             continue
-        related = [rel]
-        if path.is_symlink():  # tools follow the link - check what it points to
-            target = path.resolve()
+        if path.is_symlink() or path.parent.is_symlink():  # tools follow the link - check what it points to
             try:
+                target = path.resolve(strict=False)
                 related.append(target.relative_to(root).as_posix())
+            except (OSError, RuntimeError):
+                problems.append(Problem(rel, f"{rel}: a symlink loop", related, "budget"))
+                continue
             except ValueError:
                 problems.append(Problem(rel, f"{rel}: a symlink outside the repository - keep the file in the "
                                         "repository", related, "budget"))
@@ -175,7 +189,7 @@ def check_budget(repo: Path, files: list[str], problems: list[Problem]) -> None:
                 problems.append(Problem(rel, f"{rel}: no YAML frontmatter (name, description)", related, "budget"))
                 continue
             for key in ("name", "description"):
-                if not meta.get(key):
+                if not meta.get(key, "").strip():
                     problems.append(Problem(rel, f"{rel}: no `{key}` in the frontmatter", related, "budget"))
             description = meta.get("description", "")
             if len(description) > DESCRIPTION_MAX_CHARS:
@@ -233,9 +247,10 @@ def check_layout(repo: Path, files: list[str], problems: list[Problem]) -> bool:
             problems.append(Problem(link, f"no symlink {link} -> ../.agents/skills (Claude Code does not read "
                                     ".agents/skills)", [link, target]))
 
-    if (repo / ".claude/skills").is_symlink() and not found.get(".agents/skills"):
-        check_link("")
-    for prefix in found.get(".agents/skills", []):
+    link_prefixes = list(found.get(".agents/skills", []))
+    link_prefixes += [p for p in found.get(".claude/skills", [])
+                      if p not in link_prefixes and (repo / f"{with_slash(p)}.claude/skills").is_symlink()]
+    for prefix in link_prefixes:
         check_link(prefix)
     for pattern in (".agent", "_agent", "_agents"):
         for prefix in found.get(pattern, []):
@@ -277,7 +292,8 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
         except RuntimeError as exc:
             if mode == "enforce":
                 raise
-            print(f"{'::warning title=agents::' if github else 'warning: '}{exc} - report only (observe mode)", file=out)
+            text = f"{exc} - report only (observe mode)"
+            print(f"::warning title=agents::{escape(text)}" if github else f"warning: {text}", file=out)
             base = None
     for p in problems:
         p.touched = bool(base) and is_touched(p, changed)
@@ -313,7 +329,8 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
                          "(kto dotyka, ten naprawia).\n\n| | Problem |\n|---|---|\n")  # i18n-pl
                 for p in errors + notices:
                     icon = (":x:" if mode == "enforce" else ":warning:") if p.touched else ":information_source:"
-                    fh.write(f"| {icon} | {p.message.replace('|', '/')} |\n")
+                    shown = p.message.replace("|", "/").replace("\r", " ").replace("\n", " ")
+                    fh.write(f"| {icon} | {shown} |\n")
                 fh.write("\n")
     return 1 if errors and mode == "enforce" else 0
 

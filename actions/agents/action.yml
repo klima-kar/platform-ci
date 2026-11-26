@@ -12,7 +12,7 @@ inputs:
     default: observe
   base:
     description: >-
-      base commit of the change; empty = on a pull_request HEAD^1 of the merge checkout (only the PR's own changes,
+      base commit of the change; empty = on a pull_request HEAD^1 of GitHub's merge checkout (only the PR's own changes,
       even when the base branch moved), else the PR base SHA; on push report only
     default: ""
 runs:
@@ -27,8 +27,10 @@ runs:
         MODE: ${{ inputs.mode }}
         BASE: ${{ inputs.base }}
         PR_BASE: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
       run: |
         if [ -z "$BASE" ] && [ -n "$PR_BASE" ]; then
-          if git rev-parse -q --verify 'HEAD^2' >/dev/null; then BASE='HEAD^1'; else BASE=$PR_BASE; fi
+          # HEAD^1 only on GitHub's merge checkout (second parent = PR head), else the PR base SHA
+          if [ "$(git rev-parse -q --verify 'HEAD^2' || true)" = "$PR_HEAD" ]; then BASE='HEAD^1'; else BASE=$PR_BASE; fi
         fi
         python3 "$GITHUB_ACTION_PATH/agents_check.py" . ${BASE:+--base "$BASE"} --mode "$MODE" --github

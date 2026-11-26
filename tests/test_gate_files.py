@@ -32,7 +32,8 @@ class GlobTest(unittest.TestCase):
             ("**/skills/verify/**", ".agents/skills/verify/SKILL.md", True), ("**/skills/verify/**", "skills/verify/a", True),
             (".claude/settings.json", ".claude/settings.local.json", False), ("src/*.py", "src/a/b.py", False),
             ("scripts/ci/", "scripts/ci/run.sh", True), ("scripts/ci", "scripts/ci/a/b.sh", True), ("docs", "x/docs/a.md", True),
-            ("scripts/ci", "scripts/cid", False),
+            ("scripts/ci", "scripts/cid", False), ("/Makefile", "Makefile", True), ("/Makefile", "sub/Makefile", False),
+            ("*exceptions*.yml", "lint/exceptions.yml", True), ("*exceptions*.yml", "src/exceptions.py", False),
         ]
         for pattern, path, expected in cases:
             with self.subTest(pattern=pattern, path=path):
