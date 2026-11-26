@@ -32,7 +32,7 @@ repo() {
   git add -A; git commit -qm base
   git checkout -qb pr
   for f in "$@"; do mkdir -p "$(dirname "$f")"; echo change >> "$f"; done
-  [ $# -eq 0 ] || { git add -A; git commit -qm pr; }
+  if [ $# -gt 0 ]; then git add -A; git commit -qm pr; else git commit -q --allow-empty -m empty; fi
   git checkout -q main; echo b > other.txt; git add -A; git commit -qm main-moved
   git merge -q --no-ff --allow-unrelated-histories -m merge pr
 }
@@ -59,6 +59,7 @@ run_step match.sh pull_request
 check "pr: sets" '{"backend":true,"frontend":false,"docs":true}' "$(out sets)"
 check "pr: files exclude the moved target branch" '["docs/new.md","src/app.py"]' "$(out files)"
 check "pr: all" false "$(out all)"
+check "pr: merge commit (fixture sanity)" 3 "$(git rev-list --parents -n 1 HEAD | wc -w)"
 
 repo web/deep/site.css
 run_step match.sh pull_request
@@ -95,7 +96,7 @@ PATH="$TMP/shim:$PATH" DOCS_PATHS='*' run_step scope.sh pull_request
 check "failed diff: tests run" false "$(out docs-only)"
 
 # test.yml scope: documentation only?
-export DOCS_PATHS='*.md docs/ LICENSE'
+export DOCS_PATHS=$'*.md\ndocs/ LICENSE' # a multi-line input: every line counts
 repo docs/new.md README.md LICENSE
 run_step scope.sh pull_request
 check "docs-only pr" true "$(out docs-only)"
@@ -115,6 +116,7 @@ DOCS_PATHS='' run_step scope.sh pull_request
 check "no docs-paths: never skips" false "$(out docs-only)"
 
 repo
+check "empty pr: merge commit (fixture sanity)" 3 "$(git rev-list --parents -n 1 HEAD | wc -w)"
 run_step scope.sh pull_request
 check "empty diff: tests run" false "$(out docs-only)"
 
