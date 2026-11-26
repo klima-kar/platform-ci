@@ -4,11 +4,12 @@
 Gate files = what decides whether a change passes: ratchet baselines, exception/allow lists, hooks, REVIEW.md, the
 verification command, CI workflows. A PR touching them gets a warning annotation and a section in
 $GITHUB_STEP_SUMMARY, so the reviewer sees that the change also moves its own goalposts. Never fails (exit 0) - it is a
-notice, not a gate; exit 2 only on usage errors.
+notice, not a gate (a base that is not fetched is a warning too); exit 2 only on usage errors.
 
 Patterns: DEFAULT_PATTERNS plus the repository's own list `.github/gate-files` (one glob per line, `#` comments) read
-from the BASE commit - a PR cannot take its own files off the list. Globs: `*` within a path segment, `**` across
-segments, a pattern without `/` matches the file name at any depth (as in .gitignore).
+from the BASE commit - a PR cannot take its own files off the list. Globs: `*` and `?` within a path segment, `**`
+across segments; a pattern without `/` matches a file or directory name at any depth; a pattern also matches
+everything below a directory it names (`scripts/ci` = `scripts/ci/**`). No `[...]` classes and no `!` negation.
 Standalone (Python 3.9+ stdlib, git), like agents_check.py: public repositories copy it and run the base-branch copy.
 """
 from __future__ import annotations
@@ -35,7 +36,7 @@ DEFAULT_PATTERNS: dict[str, list[str]] = {
 
 
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
-    pattern = pattern.strip().lstrip("/")
+    pattern = pattern.strip().lstrip("/").rstrip("/")
     anchored = "/" in pattern
     out, i = "", 0
     while i < len(pattern):
@@ -49,7 +50,7 @@ def glob_to_regex(pattern: str) -> re.Pattern[str]:
             out, i = out + "[^/]", i + 1
         else:
             out, i = out + re.escape(pattern[i]), i + 1
-    return re.compile(("^" if anchored else "^(?:.*/)?") + out + "$")
+    return re.compile(("^" if anchored else "^(?:.*/)?") + out + "(?:/.*)?$")
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -101,9 +102,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         patterns = {**DEFAULT_PATTERNS, f"this repository ({REPO_LIST})": repo_patterns(repo, args.base)}
         hits = match(changed_files(repo, args.base), patterns)
-    except RuntimeError as exc:
-        print(f"gate-files: {exc}", file=sys.stderr)
-        return 2
+    except RuntimeError as exc:  # never fails the job - a notice that cannot run says so
+        print(f"{'::warning title=gate files::' if args.github else 'warning: '}gate-files: {exc} - skipped")
+        return 0
     for path, category in hits:
         message = f"this change edits a gate file ({category}) - say so in the PR description; the reviewer checks it"
         if args.github:
@@ -118,7 +119,8 @@ def main(argv: list[str] | None = None) -> int:
                      "Zmiana nie ocenia samej siebie: opisz w PR, dlaczego te pliki się zmieniają. "  # i18n-pl
                      "Kontrole czytają je z gałęzi bazowej.\n\n| Plik | Rodzaj |\n|---|---|\n")  # i18n-pl
             for path, category in hits:
-                fh.write(f"| `{path}` | {category} |\n")
+                shown = path.replace("|", "/").replace("`", "'")
+                fh.write(f"| `{shown}` | {category} |\n")
             fh.write("\n")
     return 0
 

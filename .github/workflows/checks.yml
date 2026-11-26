@@ -1,5 +1,6 @@
-# Checks of platform-ci itself (infra#228): unit and sensitivity tests of the actions' scripts, the actions run on this
-# repository, actionlint (workflows) and zizmor (workflows and composite actions).
+# Checks of platform-ci itself (infra#228): unit and sensitivity tests of the actions' scripts, the agents and gate
+# files checkers (base-branch copies), actionlint (workflows), zizmor (workflows and composite actions) and guards.yml
+# end to end.
 # New gates start in observe mode (LINT_MODE: observe): findings are annotations and a job summary line, the job
 # passes. Switch to enforce in a PR after the observation period. The unit tests block from the start.
 # Security: `pull_request` (not _target) - PR code runs with a read-only token and no secrets; the token is not kept in
@@ -32,12 +33,24 @@ jobs:
           persist-credentials: false
       - name: unit and sensitivity tests (tests/)
         run: python3 -m unittest discover -s tests -v
-      - name: agents (this repository)
+      - name: agents and gate files (checkers from the base branch)
         if: ${{ !cancelled() }}
-        uses: $/actions/agents
-      - name: gate files
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        uses: $/actions/gate-files
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # A PR here must not grade itself with the checkers it changes: run the base commit's copies (HEAD^1 of the
+          # merge checkout); the PR's own copy only when the base has none yet (this PR). The guards job below runs
+          # the PR's copies through guards.yml to test the plumbing.
+          base=''
+          if [ "$EVENT" = pull_request ]; then base='HEAD^1'; fi
+          for f in actions/agents/agents_check.py actions/gate-files/gate_files.py; do
+            out="$RUNNER_TEMP/${f##*/}"
+            if [ -z "$base" ] || ! git show "$base:$f" > "$out" 2>/dev/null; then cp "$f" "$out"; fi
+          done
+          python3 "$RUNNER_TEMP/agents_check.py" --self-test
+          python3 "$RUNNER_TEMP/agents_check.py" . ${base:+--base "$base"} --mode observe --github
+          if [ -n "$base" ]; then python3 "$RUNNER_TEMP/gate_files.py" . --base "$base" --github; fi
       - name: actionlint (.github/workflows)
         if: ${{ !cancelled() }}
         run: |
@@ -49,8 +62,8 @@ jobs:
           tar -xzf "$tool_dir/$archive" -C "$tool_dir" actionlint
           level=error; [ "$LINT_MODE" = enforce ] || level=warning
           rc=0
-          "$tool_dir/actionlint" -format "{{range \$e := .}}::$level file={{\$e.Filepath}},line={{\$e.Line}},col={{\$e.Column}},title=actionlint::{{\$e.Message}}\\n{{end}}" \
-            .github/workflows/*.yml || rc=$?
+          # no file arguments: every workflow under .github/workflows (*.yml and *.yaml) with .github/actionlint.yaml
+          "$tool_dir/actionlint" -format "{{range \$e := .}}::$level file={{\$e.Filepath}},line={{\$e.Line}},col={{\$e.Column}},title=actionlint::{{\$e.Message}}\\n{{end}}" || rc=$?
           if [ "$rc" != 0 ]; then
             [ "$LINT_MODE" = enforce ] && exit "$rc"
             echo "- :warning: actionlint: problems found (observe mode, job passes) - see the annotations" >> "$GITHUB_STEP_SUMMARY"
@@ -72,3 +85,10 @@ jobs:
             [ "$LINT_MODE" = enforce ] && exit "$rc"
             echo "- :warning: zizmor: findings (observe mode, job passes) - see the annotations" >> "$GITHUB_STEP_SUMMARY"
           fi
+  guards:
+    # guards.yml end to end on this repository (uses: $/... resolves to this commit, i.e. the PR's own copies)
+    uses: $/.github/workflows/guards.yml
+    with:
+      runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-latest"' }}
+    permissions:
+      contents: read
