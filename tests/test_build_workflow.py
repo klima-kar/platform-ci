@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of the `run:` blocks of .github/workflows/build.yml: job `route` (step r) and the GHCR retention (step prune).
+"""Tests of the `run:` blocks of .github/workflows/build.yml: job `route` (step r), the image name (step name), the
+digest artifact (step artifact) and the GHCR retention (step prune).
 
 The real step scripts are extracted from the workflow and run like the runner does (bash -e) against a fake `gh` on
 PATH that answers from a route table and records every call - no network, no GitHub token.
@@ -26,19 +27,23 @@ FAKE_GH = r'''
 import json, os, subprocess, sys
 args = sys.argv[1:]
 assert args and args[0] == "api", args
-method, jq, paginate, path, i = "GET", None, False, None, 1
+method, jq, paginate, path, fields, i = "GET", None, False, None, [], 1
 while i < len(args):
     a = args[i]
     if a == "-X": method = args[i + 1]; i += 2
     elif a == "--jq": jq = args[i + 1]; i += 2
+    elif a in ("-f", "-F", "--field", "--raw-field"): fields.append(args[i + 1]); i += 2
     elif a == "-H": i += 2
     elif a == "--paginate": paginate = True; i += 1
     else: path = a; i += 1
 key = f"{method} {path}"
 with open(os.environ["FAKE_GH_CALLS"], "a") as log:
-    log.write(key + "\n")
+    log.write(" ".join([key, *fields]) + "\n")
 routes = json.load(open(os.environ["FAKE_GH_ROUTES"]))
 route = routes.get(key, {"status": 404})
+if "seq" in route:  # successive answers for the same call (the last one repeats)
+    seen = sum(1 for line in open(os.environ["FAKE_GH_CALLS"]) if line.rstrip("\n").split(" ")[:2] == key.split(" ")) - 1
+    route = route["seq"][min(seen, len(route["seq"]) - 1)]
 if "error" in route:
     sys.stderr.write(route["error"] + "\n"); sys.exit(1)
 status = route.get("status", 200)
@@ -57,9 +62,9 @@ for page in pages:
 '''
 
 
-def step_script(step_id: str) -> str:
-    """The `run: |` block of the step with this id (no YAML parser needed for this workflow's layout)."""
-    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+def step_script(step_id: str, workflow: Path = WORKFLOW) -> str:
+    """The `run: |` block of the step with this id (no YAML parser needed for these workflows' layout)."""
+    lines = workflow.read_text(encoding="utf-8").splitlines()
     start = next(i for i, line in enumerate(lines) if line.strip() in (f"- id: {step_id}", f"id: {step_id}"))
     step_indent = len(lines[start]) - len(lines[start].lstrip())
     for i in range(start + 1, len(lines)):
@@ -89,7 +94,7 @@ def digest(vid: int) -> str:
 class FakeGh:
     def __init__(self, tmp: Path, routes: dict):
         self.tmp = tmp
-        (tmp / "bin").mkdir()
+        (tmp / "bin").mkdir(exist_ok=True)
         gh = tmp / "bin" / "gh"
         gh.write_text(f"#!{sys.executable}\n{FAKE_GH}", encoding="utf-8")
         gh.chmod(0o755)
@@ -104,16 +109,24 @@ class FakeGh:
         return (self.tmp / "calls").read_text(encoding="utf-8").splitlines()
 
 
-def run_step(step_id: str, tmp: Path, routes: dict, env: dict) -> tuple[subprocess.CompletedProcess, FakeGh]:
+def run_step(step_id: str, tmp: Path, routes: dict, env: dict,
+             workflow: Path = WORKFLOW) -> tuple[subprocess.CompletedProcess, FakeGh]:
     gh = FakeGh(tmp, routes)
     script = tmp / f"{step_id}.sh"
-    script.write_text(step_script(step_id), encoding="utf-8")
+    script.write_text(step_script(step_id, workflow), encoding="utf-8")
+    (tmp / "runner-temp").mkdir(exist_ok=True)
     full = {"HOME": str(tmp), "GITHUB_OUTPUT": str(tmp / "output"), "GITHUB_STEP_SUMMARY": str(tmp / "summary"),
-            "GITHUB_REPOSITORY": "klima-kar/app", "GITHUB_SHA": SHA, **gh.env(), **env}
+            "GITHUB_REPOSITORY": "klima-kar/app", "GITHUB_SHA": SHA, "RUNNER_TEMP": str(tmp / "runner-temp"),
+            **gh.env(), **env}
     # the runner's default shell for `run:` without `shell:` is `bash -e {0}`
     result = subprocess.run(["bash", "--noprofile", "--norc", "-e", str(script)], env=full, cwd=tmp,
                             capture_output=True, text=True, check=False)
     return result, gh
+
+
+def outputs(tmp: Path) -> dict:
+    path = tmp / "output"
+    return dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines()) if path.exists() else {}
 
 
 class PruneTest(unittest.TestCase):
@@ -125,20 +138,13 @@ class PruneTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def routes(self, versions: list | None = None, *, owner_type: str = "Organization", visibility: str = "private",
-               commits: list | None = None, deploy_refs: list | None = None, files: dict | None = None,
                pages: list | None = None) -> dict:
         base = PKG if owner_type == "Organization" else PKG.replace("orgs/", "users/", 1)
         routes = {
             "GET users/klima-kar": {"body": {"type": owner_type}},
             f"GET {base}": {"body": {"visibility": visibility}},
             f"GET {base}/versions?per_page=100": {"pages": pages if pages is not None else [versions or []]},
-            f"GET repos/klima-kar/app/commits?sha={SHA}&path=deploy/production.yml&per_page=5":
-                {"body": [{"sha": s} for s in (commits or [])]},
-            "GET repos/klima-kar/app/git/matching-refs/heads/deploy/":
-                {"body": [{"object": {"sha": s}} for s in (deploy_refs or [])]},
         }
-        for ref, text in (files or {}).items():
-            routes[f"GET repos/klima-kar/app/contents/deploy/production.yml?ref={ref}"] = {"raw": text}
         for v in versions or []:
             routes[f"DELETE {base}/versions/{v['id']}"] = {"status": 204}
         return routes
@@ -174,31 +180,26 @@ class PruneTest(unittest.TestCase):
         _, gh = self.prune(self.routes(page1 + page2, pages=[page1, page2]), keep="1")
         self.assertEqual(self.deleted(gh), [2, 3, 4])
 
-    def test_protects_current_and_production_digests(self):
+    def test_protects_the_current_digest(self):
         versions = [version(i, i * 10, f"sha-{i}") for i in range(1, 9)]
-        prod, rollback, pending = "b" * 40, "c" * 40, "d" * 40
-        routes = self.routes(versions, commits=[prod, rollback], deploy_refs=[pending], files={
-            prod: f"# x\nimage: ghcr.io/klima-kar/app\ndigest: {digest(6)}\nrevision: {prod}\n",
-            rollback: f"digest: {digest(7)}\n",
-            pending: f"digest: {digest(8)}\n",
-        })
-        # current = 5, outside the newest 2 on purpose; 6 (production), 7 (previous production), 8 (open deploy PR) kept
-        _, gh = self.prune(routes, keep="2", current=5)
-        self.assertEqual(self.deleted(gh), [3, 4])
+        # current = 5, outside the newest 2 on purpose (e.g. a re-run of an older build)
+        result, gh = self.prune(self.routes(versions), keep="2", current=5)
+        self.assertEqual(self.deleted(gh), [3, 4, 6, 7, 8])
+        self.assertIn("kept the newest 2 tagged and the current digest", result.stdout)
+        # the retired deploy/production.yml and deploy/* lookups (release-pr.yml) are gone
+        self.assertFalse(any("deploy" in c for c in gh.calls()))
 
-    def test_deleted_production_file_in_history_is_skipped(self):
-        versions = [version(1, 1, "sha-1"), version(2, 30, "sha-2")]
-        routes = self.routes(versions, commits=["e" * 40])  # no contents route -> 404
-        _, gh = self.prune(routes, keep="1")
+    def test_untagged_current_digest_is_kept(self):
+        versions = [version(1, 30), version(2, 30)]
+        _, gh = self.prune(self.routes(versions), keep="1", current=1)
         self.assertEqual(self.deleted(gh), [2])
 
-    def test_production_lookup_failure_deletes_nothing(self):
-        versions = [version(1, 1, "sha-1"), version(2, 30, "sha-2")]
-        routes = self.routes(versions, commits=["e" * 40])
-        routes[f"GET repos/klima-kar/app/contents/deploy/production.yml?ref={'e' * 40}"] = {"status": 403}
-        result, gh = self.prune(routes, keep="1")
-        self.assertEqual(self.deleted(gh), [])
-        self.assertIn("::warning title=GHCR prune::deploy/production.yml@eeeeeee: HTTP 403", result.stdout)
+    def test_missing_current_digest_deletes_nothing(self):
+        result, gh = run_step("prune", self.tmp, self.routes([version(1, 1, "sha-1"), version(2, 30, "sha-2")]), {
+            "GH_TOKEN": "fake", "IMAGE": "ghcr.io/klima-kar/app", "DIGEST": "", "KEEP": "1", "PRUNE_NOW": str(NOW)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(gh.calls(), [])
+        self.assertIn("no digest of the image just pushed", result.stdout)
 
     def test_public_package_is_skipped(self):
         versions = [version(1, 1, "sha-1"), version(2, 30, "sha-2"), version(3, 50)]
@@ -283,59 +284,188 @@ class PruneTest(unittest.TestCase):
 
 
 class RouteTest(unittest.TestCase):
+    MERGED = [{"merged_at": "2026-11-26T10:00:00Z", "merge_commit_sha": SHA, "base": {"ref": "main"}}]
+
     def route(self, *, environment: str = "self-hosted", buildkit: str = "", actor: str = "karpiq24",
-              ref: str = "refs/heads/main", event: str = "push", pulls: list | None = None,
-              runs_on: str = '["self-hosted","ci-runner"]') -> tuple[dict, str, list[str]]:
+              triggering: str | None = None, ref: str = "refs/heads/main", event: str = "push",
+              pulls: list | None = None, runs_on: str = '["self-hosted","ci-runner"]',
+              push: str = "true") -> tuple[dict, str, list[str]]:
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)
             routes = {f"GET repos/klima-kar/app/commits/{SHA}/pulls": {"body": pulls or []}}
             result, gh = run_step("r", tmp, routes, {
-                "GH_TOKEN": "fake", "RUNS_ON": runs_on, "BUILDKIT": buildkit, "DEFAULT": "main",
-                "RUNNER_ENVIRONMENT": environment, "GITHUB_REF": ref, "GITHUB_ACTOR": actor,
-                "GITHUB_EVENT_NAME": event})
+                "GH_TOKEN": "fake", "RUNS_ON": runs_on, "BUILDKIT": buildkit, "PUSH": push, "DEFAULT": "main",
+                "OWNER": "karpiq24", "RUNNER_ENVIRONMENT": environment, "GITHUB_REF": ref, "GITHUB_ACTOR": actor,
+                "GITHUB_TRIGGERING_ACTOR": triggering or actor, "GITHUB_EVENT_NAME": event})
             self.assertEqual(result.returncode, 0, result.stderr)
-            out = dict(line.split("=", 1) for line in (tmp / "output").read_text(encoding="utf-8").splitlines())
-            return out, result.stdout, gh.calls()
+            return outputs(tmp), result.stdout, gh.calls()
+
+    LOCAL = {"runs-on": '["self-hosted","ci-runner"]', "buildkit": "", "mode": "local", "trusted": "true"}
+    FALLBACK = {"runs-on": '"ubuntu-latest"', "buildkit": "", "mode": "hosted", "trusted": "false"}
 
     def test_owner_push_on_self_hosted_without_buildkit_builds_locally(self):
         out, log, _ = self.route()
-        self.assertEqual(out, {"runs-on": '["self-hosted","ci-runner"]', "buildkit": "", "mode": "local"})
+        self.assertEqual(out, self.LOCAL)
         self.assertIn("::notice::", log)
 
     def test_owner_push_with_buildkit_builds_remotely(self):
         out, _, _ = self.route(buildkit="tcp://buildkitd:1234")
-        self.assertEqual(out["mode"], "remote")
-        self.assertEqual(out["buildkit"], "tcp://buildkitd:1234")
-        self.assertEqual(out["runs-on"], '["self-hosted","ci-runner"]')
+        self.assertEqual(out, {**self.LOCAL, "mode": "remote", "buildkit": "tcp://buildkitd:1234"})
 
     def test_merged_pr_by_bot_builds_locally(self):
-        pulls = [{"merged_at": "2026-11-26T10:00:00Z", "merge_commit_sha": SHA, "base": {"ref": "main"}}]
-        out, _, calls = self.route(actor="devbox-bot[bot]", pulls=pulls)
-        self.assertEqual(out["mode"], "local")
+        out, _, calls = self.route(actor="devbox-bot[bot]", pulls=self.MERGED)
+        self.assertEqual(out, self.LOCAL)
         self.assertEqual(calls, [f"GET repos/klima-kar/app/commits/{SHA}/pulls"])
 
     def test_direct_bot_push_falls_back_to_ubuntu_latest(self):
         unmerged = [{"merged_at": None, "merge_commit_sha": SHA, "base": {"ref": "main"}}]
-        for pulls in ([], unmerged):
+        other_base = [{"merged_at": "2026-11-26T10:00:00Z", "merge_commit_sha": SHA, "base": {"ref": "dev"}}]
+        for pulls in ([], unmerged, other_base):
             with self.subTest(pulls=pulls):
                 out, log, _ = self.route(actor="devbox-bot[bot]", pulls=pulls)
-                self.assertEqual(out, {"runs-on": '"ubuntu-latest"', "buildkit": "", "mode": "hosted"})
-                self.assertIn("::warning::build on ubuntu-latest", log)
+                self.assertEqual(out, self.FALLBACK)
+                self.assertIn("::warning::build on ubuntu-latest: push by devbox-bot[bot] without a PR merge", log)
 
     def test_other_ref_falls_back_even_for_the_owner(self):
         out, _, calls = self.route(ref="refs/heads/feature", buildkit="tcp://buildkitd:1234")
-        self.assertEqual(out, {"runs-on": '"ubuntu-latest"', "buildkit": "", "mode": "hosted"})
+        self.assertEqual(out, self.FALLBACK)
         self.assertEqual(calls, [])
 
     def test_unknown_runner_environment_is_gated_like_self_hosted(self):
         out, _, _ = self.route(environment="", actor="devbox-bot[bot]")
-        self.assertEqual(out["runs-on"], '"ubuntu-latest"')
+        self.assertEqual(out, self.FALLBACK)
 
-    def test_github_hosted_runner_needs_no_gate(self):
+    def test_github_hosted_runner_needs_no_gate_but_reports_trust(self):
         out, _, calls = self.route(environment="github-hosted", actor="devbox-bot[bot]", runs_on='"ubuntu-24.04"',
                                    ref="refs/heads/feature")
-        self.assertEqual(out, {"runs-on": '"ubuntu-24.04"', "buildkit": "", "mode": "hosted"})
+        self.assertEqual(out, {"runs-on": '"ubuntu-24.04"', "buildkit": "", "mode": "hosted", "trusted": "false"})
         self.assertEqual(calls, [])
+        out, _, _ = self.route(environment="github-hosted", runs_on='"ubuntu-24.04"')
+        self.assertEqual(out["trusted"], "true")
+        out, _, _ = self.route(environment="github-hosted", actor="devbox-bot[bot]", pulls=self.MERGED)
+        self.assertEqual(out["trusted"], "true")
+
+    def test_rerun_by_someone_else_is_not_trusted(self):
+        for actor, pulls in (("karpiq24", []), ("devbox-bot[bot]", self.MERGED)):
+            with self.subTest(actor=actor):
+                out, log, calls = self.route(actor=actor, triggering="intruder", pulls=pulls)
+                self.assertEqual(out, self.FALLBACK)
+                self.assertIn(f"re-run by intruder of a run by {actor}", log)
+                self.assertEqual(calls, [])
+
+    def test_rerun_by_the_original_actor_or_the_owner_is_trusted(self):
+        out, _, _ = self.route(actor="devbox-bot[bot]", triggering="devbox-bot[bot]", pulls=self.MERGED)
+        self.assertEqual(out, self.LOCAL)
+        out, _, _ = self.route(actor="devbox-bot[bot]", triggering="karpiq24", pulls=self.MERGED)
+        self.assertEqual(out, self.LOCAL)
+        # the owner re-running a direct bot push does not make that push trusted
+        out, _, _ = self.route(actor="devbox-bot[bot]", triggering="karpiq24")
+        self.assertEqual(out, self.FALLBACK)
+
+    def test_owner_workflow_dispatch_on_the_default_branch_is_trusted(self):
+        out, _, calls = self.route(event="workflow_dispatch")
+        self.assertEqual(out, self.LOCAL)
+        self.assertEqual(calls, [])
+
+    def test_build_only_runs_where_asked_without_buildkit(self):
+        # push: false (a PR) holds no credentials: no gate, never the remote BuildKit, never trusted
+        out, log, calls = self.route(push="false", ref="refs/pull/7/merge", event="pull_request",
+                                     actor="devbox-bot[bot]", buildkit="tcp://buildkitd:1234")
+        self.assertEqual(out, {**self.LOCAL, "trusted": "false"})
+        self.assertIn("build only (push: false)", log)
+        self.assertEqual(calls, [])
+        out, _, _ = self.route(push="false", environment="github-hosted", runs_on='"ubuntu-latest"',
+                               ref="refs/pull/7/merge", event="pull_request")
+        self.assertEqual(out, {**self.FALLBACK})
+
+
+class NameTest(unittest.TestCase):
+    def name(self, image: str = "", scope: str = "") -> tuple[subprocess.CompletedProcess, dict]:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            result, _ = run_step("name", tmp, {}, {"IMG": image, "REPO": "klima-kar/App", "SCOPE": scope})
+            return result, outputs(tmp)
+
+    def test_default_image_from_the_repository(self):
+        result, out = self.name()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(out, {"image": "ghcr.io/klima-kar/app", "name": "app", "scope": "klima-kar-app"})
+
+    def test_two_images_get_their_own_name_and_cache_scope(self):
+        _, kb = self.name("ghcr.io/klima-kar/klimakar-kb")
+        _, harvest = self.name("ghcr.io/Klima-Kar/klimakar-kb-harvest")
+        self.assertEqual(kb["name"], "klimakar-kb")
+        self.assertEqual(harvest, {"image": "ghcr.io/klima-kar/klimakar-kb-harvest", "name": "klimakar-kb-harvest",
+                                   "scope": "klima-kar-klimakar-kb-harvest"})
+        self.assertNotEqual(kb["scope"], harvest["scope"])
+
+    def test_nested_image_and_explicit_scope(self):
+        _, out = self.name("ghcr.io/klima-kar/app/worker", scope="worker/v2")
+        self.assertEqual(out, {"image": "ghcr.io/klima-kar/app/worker", "name": "worker", "scope": "worker-v2"})
+
+    def test_invalid_image_fails(self):
+        for image in ("ghcr.io/klima-kar/app:latest", "ghcr.io/klima-kar/app@sha256:00", "ghcr.io/x/a b", "app"):
+            with self.subTest(image=image):
+                result, out = self.name(image)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid image name", result.stdout)
+                self.assertEqual(out, {})
+
+
+class ArtifactTest(unittest.TestCase):
+    def artifact(self, image: str, name: str, value: str) -> tuple[subprocess.CompletedProcess, dict, Path]:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        result, _ = run_step("artifact", tmp, {}, {"IMAGE": image, "NAME": name, "DIGEST": value})
+        return result, outputs(tmp), tmp
+
+    def test_name_and_content(self):
+        result, out, tmp = self.artifact("ghcr.io/klima-kar/klimakar-kb-harvest", "klimakar-kb-harvest", digest(7))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(out["name"], f"image-digest-klimakar-kb-harvest-sha256-{7:064x}")
+        self.assertRegex(out["name"], r"^image-digest-[a-z0-9._-]+-sha256-[0-9a-f]{64}$")
+        # never the former per-project name that deploy verify matched as ^image-digest-sha256-<hex>$
+        self.assertNotRegex(out["name"], r"^image-digest-sha256-[0-9a-f]{64}$")
+        self.assertEqual(Path(out["path"]).read_text(encoding="utf-8"),
+                         f"ghcr.io/klima-kar/klimakar-kb-harvest@{digest(7)}\n")
+        self.assertIn(f"ghcr.io/klima-kar/klimakar-kb-harvest@{digest(7)}", (tmp / "summary").read_text(encoding="utf-8"))
+
+    def test_image_named_sha256_does_not_collide_with_the_former_name(self):
+        _, out, _ = self.artifact("ghcr.io/klima-kar/sha256", "sha256", digest(1))
+        self.assertNotRegex(out["name"], r"^image-digest-sha256-[0-9a-f]{64}$")
+
+    def test_unexpected_digest_fails(self):
+        for value in ("", "sha256:abc", f"sha512:{'0' * 64}"):
+            with self.subTest(value=value):
+                result, out, _ = self.artifact("ghcr.io/klima-kar/app", "app", value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unexpected digest", result.stdout)
+
+
+class WorkflowShapeTest(unittest.TestCase):
+    """Interface contract other repositories pin to (ADR-0006): inputs, outputs, step guards."""
+
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    def test_inputs_and_outputs(self):
+        for key in ("context:", "dockerfile:", "target:", "image:", "push:", "cache-scope:", "runs-on:", "buildkit:",
+                    "prune-keep:", "trusted:", "digest:"):
+            self.assertIn(f"\n      {key}", self.text)
+        self.assertIn("value: ${{ jobs.route.outputs.trusted }}", self.text)
+        self.assertIn("value: ${{ jobs.route.outputs.runs-on }}", self.text)
+
+    def test_publishing_steps_only_with_push(self):
+        lines = self.text.splitlines()
+        for marker in ("docker/login-action@", "actions/upload-artifact@", "- id: artifact", "- id: prune"):
+            i = next(n for n, line in enumerate(lines) if marker in line)
+            window = "\n".join(lines[i - 1:i + 4])
+            self.assertIn("inputs.push", window, marker)
+
+    def test_actions_pinned_by_sha(self):
+        for path in sorted(WORKFLOW.parent.glob("*.yml")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if "uses:" in line and "@" in line and "$/" not in line and "klima-kar/" not in line:
+                    with self.subTest(file=path.name, line=line.strip()):
+                        self.assertRegex(line, r"@[0-9a-f]{40}\b")
 
 
 if __name__ == "__main__":

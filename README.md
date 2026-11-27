@@ -6,8 +6,8 @@ Wspólne workflowy GitHub Actions platformy dev Klima-Kar (ADR-0001 w repo `infr
 |---|---|---|---|
 | `test.yml` | PR i push | `contents: read` | `compose.dev.yml` + usługa testów z `x-platform.test`; wejście `docs-paths` — PR zmieniający tylko te ścieżki kończy się na zielono bez budowy i testów; czasy kroków w podsumowaniu przebiegu |
 | `changes.yml` | PR (push i inne = wszystko) | `contents: read` | zmienione pliki PR i wyjście `sets` (`fromJSON(needs.changes.outputs.sets).<zestaw>`) dla zestawów ścieżek z wejścia `filters` |
-| `build.yml` | push na gałąź domyślną | `contents: read`, `packages: write`, `pull-requests: read` | obraz `ghcr.io/klima-kar/<repo>:sha-<commit>`, wynik: `image`, `digest`; BuildKit: lokalny demon Dockera na runnerze self-hosted (VM `ci-runner`), zdalny (`buildkit`) albo buildx z cache GHA na `ubuntu-latest`; potem retencja GHCR (`prune-keep`, niżej) |
-| `release-pr.yml` | po `build` | `contents: write`, `pull-requests: write` | PR „Wdrożenie” z gałęzi `deploy/<sha>` zmieniający `deploy/production.yml` |
+| `build.yml` | push na gałąź domyślną (`push: true`) i PR (`push: false`) | `contents: read`, `packages: write`, `pull-requests: read` (zawsze, też przy `push: false`) | jeden obraz na wywołanie (`image`, `dockerfile`, `target`); push: `ghcr.io/klima-kar/<repo>:sha-<commit>`, artefakt digestu i retencja GHCR; PR: sam build bez poświadczeń. Wyniki: `image`, `digest`, `trusted`, `runs-on` (niżej: *Wydania*) |
+| `version.yml` | po `build` na pushu | `contents: write`, `packages: write` | wydanie z pliku wersji: tag `vX.Y.Z` i `:X.Y.Z` na tym samym digeście (niżej: *Wydania*) |
 | `guards.yml` | PR i push | `contents: read` | kontrole `agents`, komentarzy i budżetu `.md` oraz uwaga o plikach bramki (niżej) |
 | `checks.yml` | PR i push w `platform-ci` | `contents: read` | własne CI: testy skryptów, `agents`, pliki bramki, komentarze, budżet `.md`, `actionlint`, `zizmor` |
 
@@ -15,8 +15,45 @@ Repo projektów wywołują je **po SHA** (szablon `devbox/template/platform.yml`
 Akcje zewnętrzne przypięte po SHA. Dostęp: *Settings → Actions → General → Access: Accessible from repositories in the 'klima-kar' organization*.
 Wzorce ścieżek (`filters`, `docs-paths`): oddzielone spacjami; zakończony `/` = katalog z podkatalogami; inne = glob bash dopasowany do całej ścieżki, `*` przechodzi przez `/` (`*.md` = Markdown w całym repo).
 Test lokalny dopasowania (bez CI w tym repo): `bash tests/test-changes.sh`.
-**Retencja GHCR (`build.yml`, wejście `prune-keep`, domyślnie `10`, `0` = wyłączone):** po udanym pushu zostaje N najnowszych wersji z tagiem oraz digesty, na których produkcja działa albo do których wraca (właśnie zbudowany, `deploy/production.yml` z 5 ostatnich zmian na gałęzi i z otwartych gałęzi `deploy/*`); starsze wersje z tagiem i wersje bez tagu starsze niż 24 h są usuwane. Pakiety publiczne są pomijane. Błąd API (np. 403 — repo bez roli *Admin* w *Package settings → Manage Actions access*) to tylko ostrzeżenie: krok nigdy nie psuje budowania.
+**Retencja GHCR (`build.yml`, wejście `prune-keep`, domyślnie `10`, `0` = wyłączone):** po udanym pushu zostaje N najnowszych wersji z tagiem oraz właśnie zbudowany digest; starsze wersje z tagiem i wersje bez tagu starsze niż 24 h są usuwane. Digesty produkcji są w `infra` (`stacks/<projekt>/.env`), poza zasięgiem kroku — N musi pokryć buildy od ostatniego wdrożenia. Pakiety publiczne są pomijane. Błąd API (np. 403 — repo bez roli *Admin* w *Package settings → Manage Actions access*) to tylko ostrzeżenie: krok nigdy nie psuje budowania.
 Repo zmienia agent infra albo właściciel — **nie** bot devboxa.
+
+## Wydania (`build.yml` + `version.yml`, ADR-0006 w infra)
+
+- **`build.yml`, wejścia:** `image` (domyślnie `ghcr.io/<owner>/<repo>`), `dockerfile`, `context`, `target` (etap Dockerfile, pusty = ostatni), `push` (`true` domyślnie; `false` = sam build na PR zamiast własnego `image-check`: bez logowania do GHCR, wypychania, artefaktu i `prune`), `cache-scope` (cache GHA na `ubuntu-latest`, domyślnie z nazwy obrazu — dwa obrazy z repo nie nadpisują sobie cache), `runs-on`, `buildkit` (nieużywany od infra#675), `prune-keep`.
+- **`build.yml`, wyniki:** `image`, `digest` (pusty przy `push: false`), `trusted` (`'true'` tylko dla pushu/przebiegu właściciela albo scalenia PR na gałęzi domyślnej; ponowne uruchomienie przez kogoś innego niż właściciel lub pierwotny autor — `github.triggering_actor` — nie jest zaufane), `runs-on` (runner, na którym szedł build).
+- **Artefakt digestu (`push: true`):** `image-digest-<obraz>-sha256-<hex>` (`<obraz>` = ostatni człon nazwy), plik `image-digest.txt` z linią `<image>@sha256:<hex>`, retencja 90 dni. Nie koliduje z dawnym `image-digest-sha256-<hex>` z jobów `digest` projektów.
+- **`version.yml`, wejścia:** `version-file`, `version-pattern` (regex Pythona z jedną grupą, tryb wieloliniowy), `images` (`<image>@sha256:<hex>` oddzielone spacją lub nową linią), `trusted`, `runs-on`; wyniki `version`, `tag`, `released`. Wersja musi mieć postać `X.Y.Z`. Brak taga `vX.Y.Z` → przy `trusted == 'true'` dopina `:X.Y.Z` do każdego digestu (`imagetools create`, poświadczenia w osobnym `DOCKER_CONFIG`), potem zakłada tag (adnotowany, przez API); bez zaufania tylko uwaga. Tag na tym commicie → nic. Tag na innym commicie → nic, jeśli to przodek, a ten commit nie zmienił wersji (zwykła zmiana po wydaniu); inaczej błąd.
+- **Wywołanie (jeden obraz + wydanie)** — dwa obrazy: drugi job `build-<wariant>` z `image`/`dockerfile`/`target`, a w `images` obu oddzielonych spacją:
+
+```yaml
+  build:
+    needs: test
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    uses: klima-kar/platform-ci/.github/workflows/build.yml@<sha>
+    with:
+      runs-on: ${{ vars.CI_BUILD_RUNS_ON || vars.CI_RUNS_ON || '"ubuntu-latest"' }}
+    permissions: { contents: read, packages: write, pull-requests: read }
+  image-check: # PR: ten sam build bez wypychania
+    if: github.event_name == 'pull_request'
+    uses: klima-kar/platform-ci/.github/workflows/build.yml@<sha>
+    with:
+      push: false
+      runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-latest"' }}
+    permissions: { contents: read, packages: write, pull-requests: read }
+  version:
+    needs: build
+    uses: klima-kar/platform-ci/.github/workflows/version.yml@<sha>
+    with:
+      version-file: pyproject.toml
+      version-pattern: '^version\s*=\s*"([^"]+)"'
+      images: ${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}
+      trusted: ${{ needs.build.outputs.trusted }}
+      runs-on: ${{ needs.build.outputs.runs-on }}
+    permissions: { contents: write, packages: write }
+```
+
+- **`release-pr.yml` usunięty** (nieużywany od 2026-11-04; wdrożenia: ADR-0012 w infra). Projekty przypięte do starszych SHA działają dalej.
 
 ## Strażnicy (`guards.yml`, infra#228)
 

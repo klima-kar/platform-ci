@@ -1,0 +1,173 @@
+# Release from the project's version file (ADR-0006 §2 in infra): when the version names a release that has no tag yet,
+# point the tag vX.Y.Z at this commit and give every image just built the name :X.Y.Z - the same digest, no rebuild.
+# Call after build.yml on a push to the default branch, with its outputs:
+#   version:
+#     needs: build
+#     uses: klima-kar/platform-ci/.github/workflows/version.yml@<sha>
+#     with:
+#       version-file: pyproject.toml
+#       version-pattern: '^version\s*=\s*"([^"]+)"'
+#       images: ${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}
+#       trusted: ${{ needs.build.outputs.trusted }}
+#       runs-on: ${{ needs.build.outputs.runs-on }}
+#     permissions:
+#       contents: write # the vX.Y.Z tag
+#       packages: write # the :X.Y.Z name
+# Rules (tests/test_version_workflow.py):
+#   - the version (first group of `version-pattern`, Python `re`, multiline, in `version-file` at this commit) must be
+#     X.Y.Z (digits only), else the job fails;
+#   - no tag vX.Y.Z: publish (images first, then the annotated tag) - only when `trusted` is 'true' (build.yml job
+#     `route`: an owner push/run or a PR merge on the default branch); otherwise a notice and nothing published;
+#   - the tag on this commit: nothing (a re-run);
+#   - the tag on another commit: nothing when that commit is an ancestor and this commit did not change the version
+#     (an ordinary commit after the release); otherwise the job fails (version reused or tag outside this history).
+# The repository is read through the API (no checkout, no repository code on the runner). `imagetools create` talks to
+# the registry only (no daemon, no builder); the GHCR credentials go to a per-job DOCKER_CONFIG under RUNNER_TEMP, never
+# ~/.docker/config.json (shared by the ci-runner instances), and are removed when the step ends.
+name: version
+on:
+  workflow_call:
+    inputs:
+      version-file:
+        description: path of the file holding the version, from the repository root (e.g. pyproject.toml)
+        type: string
+        required: true
+      version-pattern:
+        description: Python regex with exactly one group capturing the version, e.g. '^version\s*=\s*"([^"]+)"'
+        type: string
+        required: true
+      images:
+        description: images just built, <image>@sha256:<hex>, separated by spaces or new lines
+        type: string
+        required: true
+      trusted:
+        description: build.yml output `trusted`; anything but 'true' publishes nothing
+        type: string
+        default: "false"
+      runs-on:
+        description: runner (JSON) - build.yml output `runs-on`
+        type: string
+        default: '"ubuntu-latest"'
+    outputs:
+      version:
+        description: X.Y.Z from the version file
+        value: ${{ jobs.version.outputs.version }}
+      tag:
+        description: vX.Y.Z
+        value: ${{ jobs.version.outputs.tag }}
+      released:
+        description: "'true' when this run created the tag and the image names"
+        value: ${{ jobs.version.outputs.released }}
+permissions:
+  contents: write
+  packages: write
+jobs:
+  version:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      released: ${{ steps.release.outputs.released }}
+    steps:
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+          VERSION_FILE: ${{ inputs.version-file }}
+          PATTERN: ${{ inputs.version-pattern }}
+          IMAGES: ${{ inputs.images }}
+          TRUSTED: ${{ inputs.trusted }}
+        run: |
+          set -euo pipefail
+          err=$(mktemp)
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-version"
+          trap 'rm -f "$err"; rm -rf "$DOCKER_CONFIG"' EXIT
+          fail() { echo "::error title=version::$*" >&2; exit 1; } # stderr: also from inside $(...)
+          why() { local s; s=$(grep -o 'HTTP [0-9][0-9][0-9]' "$err" | head -n1 || true); printf '%s' "${s:-$(head -n1 "$err")}"; }
+          repo=$GITHUB_REPOSITORY sha=$GITHUB_SHA
+
+          [[ "$VERSION_FILE" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ && "/$VERSION_FILE/" != */../* ]] ||
+            fail "invalid version-file: '$VERSION_FILE'"
+          python3 -c 'import os, re, sys; sys.exit(re.compile(os.environ["PATTERN"]).groups != 1)' 2>"$err" ||
+            fail "version-pattern needs exactly one group: '$PATTERN'"
+          refs=()
+          for ref in $IMAGES; do
+            [[ "$ref" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || fail "invalid image '$ref' (expected ghcr.io/<owner>/<name>@sha256:<hex>)"
+            refs+=("$ref")
+          done
+          [ "${#refs[@]}" -gt 0 ] || fail "no images (build.yml outputs image@digest)"
+
+          # read_version COMMIT - the version in VERSION_FILE at COMMIT; empty when the file or the match is missing
+          read_version() {
+            local text
+            if ! text=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$repo/contents/$VERSION_FILE?ref=$1" 2>"$err"); then
+              [ "$(why)" = "HTTP 404" ] && return 0
+              fail "$VERSION_FILE@${1:0:7}: $(why)"
+            fi
+            printf '%s' "$text" | python3 -c 'import os, re, sys
+          m = re.search(os.environ["PATTERN"], sys.stdin.read(), re.M)
+          print(m.group(1) if m and m.group(1) else "")'
+          }
+          # tag_commit TAG - the commit the tag points at (annotated tags dereferenced); empty when there is no such tag
+          tag_commit() {
+            local obj type target
+            if ! obj=$(gh api "repos/$repo/git/ref/tags/$1" --jq '.object.type + " " + .object.sha' 2>"$err"); then
+              [ "$(why)" = "HTTP 404" ] && return 0
+              fail "tag $1: $(why)"
+            fi
+            read -r type target <<< "$obj"
+            for _ in 1 2 3 4 5; do
+              [ "$type" = tag ] || break
+              obj=$(gh api "repos/$repo/git/tags/$target" --jq '.object.type + " " + .object.sha' 2>"$err") || fail "tag $1: $(why)"
+              read -r type target <<< "$obj"
+            done
+            if [ "$type" != commit ] || ! [[ "$target" =~ ^[0-9a-f]{40}$ ]]; then fail "tag $1 points at $type '$target', not a commit"; fi
+            printf '%s' "$target"
+          }
+
+          version=$(read_version "$sha")
+          [ -n "$version" ] || fail "no version in $VERSION_FILE (pattern '$PATTERN')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version '$version' in $VERSION_FILE is not X.Y.Z"
+          tag="v$version" released=false
+          { echo "version=$version"; echo "tag=$tag"; } >> "$GITHUB_OUTPUT"
+          existing=$(tag_commit "$tag")
+
+          if [ "$existing" = "$sha" ]; then
+            echo "::notice title=version::$tag already points at this commit - nothing to do"
+          elif [ -n "$existing" ]; then
+            parent=$(gh api "repos/$repo/commits/$sha" --jq '.parents[0].sha // ""' 2>"$err") || fail "commit ${sha:0:7}: $(why)"
+            previous=""
+            if [ -n "$parent" ]; then previous=$(read_version "$parent"); fi
+            status=$(gh api "repos/$repo/compare/$existing...$sha" --jq .status 2>"$err") || fail "compare $tag...${sha:0:7}: $(why)"
+            if [ "$status" = ahead ] && [ "$previous" = "$version" ]; then
+              echo "::notice title=version::$version unchanged since $tag (${existing:0:7}) - not a release"
+            elif [ "$status" != ahead ]; then
+              fail "$tag points at ${existing:0:7}, which is not an ancestor of this commit ($status) - check the tag"
+            else
+              fail "this commit sets version $version (was '${previous:-none}'), but $tag already points at ${existing:0:7} - bump the version"
+            fi
+          elif [ "$TRUSTED" != true ]; then
+            echo "::notice title=version::$tag would be released, but this run is not trusted (build.yml route) - nothing published"
+          else
+            mkdir -p "$DOCKER_CONFIG" && chmod 700 "$DOCKER_CONFIG"
+            ( umask 077; printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' "$(printf '%s:%s' "$GHCR_USER" "$GH_TOKEN" | base64 -w0)" > "$DOCKER_CONFIG/config.json" )
+            for ref in "${refs[@]}"; do
+              docker buildx imagetools create -t "${ref%@*}:$version" "$ref"
+              echo "${ref%@*}:$version = $ref"
+            done
+            # annotated tag through the API (tag object, then the ref); a concurrent run may have created it meanwhile
+            object=$(gh api -X POST "repos/$repo/git/tags" -f tag="$tag" -f message="Release $version" -f object="$sha" \
+                       -f type=commit --jq .sha 2>"$err") || fail "tag object $tag: $(why)"
+            if ! gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$object" >/dev/null 2>"$err"; then
+              reason=$(why)
+              [ "$(tag_commit "$tag")" = "$sha" ] || fail "tag $tag: $reason"
+            fi
+            released=true
+            echo "::notice title=version::$tag released (${#refs[@]} image(s) named :$version)"
+            {
+              echo "### Release $tag"
+              for ref in "${refs[@]}"; do printf -- "- \`%s:%s\` = \`%s\`\n" "${ref%@*}" "$version" "$ref"; done
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "released=$released" >> "$GITHUB_OUTPUT"
