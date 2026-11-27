@@ -19,7 +19,10 @@
 # A re-run by someone else than the owner or the original actor (github.triggering_actor) is not trusted.
 # A pushing build goes to a self-hosted runner or a remote BuildKit only when trusted; anything else (a direct bot push,
 # another ref, a foreign re-run) falls back to ubuntu-latest. GitHub-hosted `runs-on` needs no gate; push: false holds
-# no credentials and runs where the caller asked (the test job already builds PR code there).
+# no credentials and runs where the caller asked (the test job already builds PR code there). The gate protects the
+# GHCR credentials, not the shared daemon's layer cache: PR code builds and tests on the same ci-runner daemon.
+# "Re-run failed jobs" keeps route's outputs from the first attempt: the build job checks the triggering actor again
+# (step rerun) before any credentials on a self-hosted runner; version.yml does the same.
 # GHCR credentials on self-hosted runners live in a per-job DOCKER_CONFIG under RUNNER_TEMP (several runners share the
 # `runner` user's home and one daemon on the ci-runner VM), never in ~/.docker/config.json, and are removed after the job.
 # Caller permissions (every call, also push: false - GitHub checks them before any `if`): contents: read,
@@ -104,10 +107,11 @@ jobs:
           PUSH: ${{ inputs.push }}
           DEFAULT: ${{ github.event.repository.default_branch }}
           OWNER: karpiq24
+          TRIGGERING: ${{ github.triggering_actor }}
         run: |
           set -euo pipefail
           trusted=false
-          triggering=${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}
+          triggering=$TRIGGERING
           if [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ]; then why="ref $GITHUB_REF is not the default branch"
           elif [ "$triggering" != "$GITHUB_ACTOR" ] && [ "$triggering" != "$OWNER" ]; then
             why="re-run by $triggering of a run by $GITHUB_ACTOR"
@@ -157,6 +161,18 @@ jobs:
           [[ "$image" =~ ^[a-z0-9.-]+(:[0-9]+)?/([a-z0-9._-]+/)*[a-z0-9._-]+$ ]] || { echo "::error::invalid image name: $image"; exit 1; }
           scope=${SCOPE:-${image#*/}}
           { echo "image=$image"; echo "name=${image##*/}"; echo "scope=${scope//\//-}"; } >> "$GITHUB_OUTPUT"
+      # A partial re-run reuses route's outputs: a self-hosted push still needs the owner or the original actor.
+      - id: rerun
+        if: ${{ inputs.push && needs.route.outputs.mode != 'hosted' }}
+        env:
+          OWNER: karpiq24
+          TRIGGERING: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+          if [ "$TRIGGERING" != "$GITHUB_ACTOR" ] && [ "$TRIGGERING" != "$OWNER" ]; then
+            echo "::error::job re-run by $TRIGGERING of a run by $GITHUB_ACTOR on a self-hosted runner - re-run the whole workflow (route sends it to ubuntu-latest)"
+            exit 1
+          fi
       # Self-hosted (local, remote): GHCR credentials and buildx state in the job's temporary directory (RUNNER_TEMP -
       # the runner empties it after every job; removed explicitly in the last step too).
       - name: per-job Docker config
@@ -237,7 +253,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       # GHCR retention (tests/test_build_workflow.py): keep the newest `prune-keep` tagged versions and the digest just
-      # pushed; delete older tagged versions and untagged ones older than 24 h (build pushes single manifests, so an
+      # pushed, and never a release (a tag X.Y.Z from version.yml); delete older tagged versions and untagged ones older than 24 h (build pushes single manifests, so an
       # untagged version is an orphan, not a platform child). Production digests live in infra (stacks/<project>/.env),
       # out of reach here: `prune-keep` must cover the builds since the last deployment.
       # Public packages are skipped (others may pull them). Any API problem (403: the repository lacks Admin access to
@@ -279,7 +295,7 @@ jobs:
             def epoch: .created_at | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
             ([.[] | select(tags | length > 0)] | sort_by([epoch, .id]) | reverse | .[$keep:])
               + [.[] | select((tags | length) == 0 and epoch < $now - 86400)]
-            | .[] | select(.name != $current)
+            | .[] | select(.name != $current and (tags | any(test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) | not))
             | "\(.id)\t\(.name)\t\(tags | join(","))"' <<< "$versions" 2>"$err") || skip "versions of $owner/$pkg: $(why)"
           deleted=0
           while IFS=$'\t' read -r id name tags; do
