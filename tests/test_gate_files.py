@@ -92,6 +92,17 @@ class GateFilesTest(unittest.TestCase):
             self.assertIn(f"::warning file={rel},title=gate file::this change edits a gate file ({category}", out)
         self.assertNotIn("src/app.py", out)
 
+    def test_comment_and_docs_policy_files(self):
+        for rel in (".comment-baseline.json", ".docs-baseline.json", ".github/comment-policy.json",
+                    ".github/docs-budget.json", ".github/scripts/check_comments.py"):
+            self.write(rel, "{}\n")
+        self.commit()
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+        self.assertIn("5 gate file(s) changed", out)
+        self.assertIn("warning: .comment-baseline.json: this change edits a gate file (ratchet baseline)", out)
+        self.assertIn("warning: .github/docs-budget.json: this change edits a gate file (exceptions)", out)
+
     def test_repo_list_is_read_from_base(self):
         """A PR that removes its file from .github/gate-files is still flagged (and the list edit itself too)."""
         self.write(".github/gate-files", "# emptied\n").write("lint/rules.toml").commit()
