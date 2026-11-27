@@ -189,6 +189,13 @@ class PruneTest(unittest.TestCase):
         # the retired deploy/production.yml and deploy/* lookups (release-pr.yml) are gone
         self.assertFalse(any("deploy" in c for c in gh.calls()))
 
+    def test_release_versions_are_never_deleted(self):
+        versions = [version(1, 1, "sha-1"), version(2, 30, "sha-2", "1.4.0"), version(3, 50, "sha-3"),
+                    version(4, 70, "sha-4", "1.3.10"), version(5, 90, "sha-5", "1.3.0-rc1"), version(6, 100, "latest")]
+        _, gh = self.prune(self.routes(versions), keep="1")
+        # 2 and 4 carry X.Y.Z (version.yml); "1.3.0-rc1" and "latest" are not releases
+        self.assertEqual(self.deleted(gh), [3, 5, 6])
+
     def test_untagged_current_digest_is_kept(self):
         versions = [version(1, 30), version(2, 30)]
         _, gh = self.prune(self.routes(versions), keep="1", current=1)
@@ -296,7 +303,7 @@ class RouteTest(unittest.TestCase):
             result, gh = run_step("r", tmp, routes, {
                 "GH_TOKEN": "fake", "RUNS_ON": runs_on, "BUILDKIT": buildkit, "PUSH": push, "DEFAULT": "main",
                 "OWNER": "karpiq24", "RUNNER_ENVIRONMENT": environment, "GITHUB_REF": ref, "GITHUB_ACTOR": actor,
-                "GITHUB_TRIGGERING_ACTOR": triggering or actor, "GITHUB_EVENT_NAME": event})
+                "TRIGGERING": triggering or actor, "GITHUB_EVENT_NAME": event})
             self.assertEqual(result.returncode, 0, result.stderr)
             return outputs(tmp), result.stdout, gh.calls()
 
@@ -377,6 +384,31 @@ class RouteTest(unittest.TestCase):
         out, _, _ = self.route(push="false", environment="github-hosted", runs_on='"ubuntu-latest"',
                                ref="refs/pull/7/merge", event="pull_request")
         self.assertEqual(out, {**self.FALLBACK})
+
+
+class RerunTest(unittest.TestCase):
+    """Step rerun: "Re-run failed jobs" keeps route's outputs, the build job checks the triggering actor again."""
+
+    def rerun(self, actor: str, triggering: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as name:
+            result, _ = run_step("rerun", Path(name), {}, {"OWNER": "karpiq24", "GITHUB_ACTOR": actor,
+                                                          "TRIGGERING": triggering})
+            return result
+
+    def test_owner_or_original_actor_passes(self):
+        for actor, triggering in (("karpiq24", "karpiq24"), ("devbox-bot[bot]", "devbox-bot[bot]"),
+                                  ("devbox-bot[bot]", "karpiq24")):
+            with self.subTest(actor=actor, triggering=triggering):
+                self.assertEqual(self.rerun(actor, triggering).returncode, 0)
+
+    def test_foreign_partial_rerun_fails_before_credentials(self):
+        result = self.rerun("karpiq24", "devbox-bot[bot]")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("job re-run by devbox-bot[bot] of a run by karpiq24", result.stdout)
+        lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+        at = {marker: next(n for n, line in enumerate(lines) if marker in line)
+              for marker in ("- id: rerun", "docker/login-action@", "- id: remote", "- id: push")}
+        self.assertLess(at["- id: rerun"], min(at["docker/login-action@"], at["- id: remote"], at["- id: push"]))
 
 
 class NameTest(unittest.TestCase):

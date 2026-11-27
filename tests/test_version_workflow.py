@@ -63,13 +63,16 @@ class VersionTest(unittest.TestCase):
         return routes
 
     def run_release(self, routes: dict, *, trusted: str = "true", images: str = f"ghcr.io/klima-kar/app@{D1}",
-                    pattern: str = PATTERN, version_file: str = "pyproject.toml", docker_exit: str = "0"):
+                    pattern: str = PATTERN, version_file: str = "pyproject.toml", docker_exit: str = "0",
+                    ref: str = "refs/heads/main", event: str = "push", actor: str = "karpiq24",
+                    triggering: str | None = None):
         (self.tmp / "docker").unlink(missing_ok=True)
         (self.tmp / "output").unlink(missing_ok=True)
         result, gh = run_step("release", self.tmp, routes, {
             "GH_TOKEN": "fake-token", "GHCR_USER": "github-actions[bot]", "VERSION_FILE": version_file,
             "PATTERN": pattern, "IMAGES": images, "TRUSTED": trusted, "FAKE_DOCKER_CALLS": str(self.tmp / "docker"),
-            "FAKE_DOCKER_EXIT": docker_exit,
+            "FAKE_DOCKER_EXIT": docker_exit, "DEFAULT": "main", "OWNER": "karpiq24", "GITHUB_REF": ref,
+            "GITHUB_EVENT_NAME": event, "GITHUB_ACTOR": actor, "TRIGGERING": triggering or actor,
             "PATH": f"{self.tmp / 'bin'}:{self.tmp / 'dbin'}:{os.environ['PATH']}"}, WORKFLOW)
         docker = self.tmp / "docker"
         calls = [json.loads(line) for line in docker.read_text().splitlines()] if docker.exists() else []
@@ -105,6 +108,24 @@ class VersionTest(unittest.TestCase):
                 self.assertEqual(self.posts(gh), [])
                 self.assertEqual(out["released"], "false")
                 self.assertIn("not trusted", result.stdout)
+
+    def test_trusted_input_alone_is_not_enough(self):
+        cases = {
+            "pull request": (dict(ref="refs/pull/7/merge", event="pull_request"), "is not a push to main"),
+            "other branch": (dict(ref="refs/heads/feature"), "is not a push to main"),
+            "foreign partial re-run": (dict(actor="devbox-bot[bot]", triggering="intruder"),
+                                       "re-run by intruder of a run by devbox-bot[bot]"),
+        }
+        for label, (kwargs, message) in cases.items():
+            with self.subTest(label):
+                result, gh, docker, out = self.run_release(self.routes(), **kwargs)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((docker, self.posts(gh)), ([], []))
+                self.assertIn(message, result.stdout)
+                self.assertEqual(out["released"], "false")
+        # the owner re-running the bot's merge run may publish
+        result, gh, docker, out = self.run_release(self.routes(), actor="devbox-bot[bot]", triggering="karpiq24")
+        self.assertEqual(out["released"], "true", result.stdout + result.stderr)
 
     def test_tag_on_this_commit_does_nothing(self):
         for tag in ({"type": "commit", "sha": SHA}, {"type": "tag", "sha": TAG_OBJ, "target": SHA}):

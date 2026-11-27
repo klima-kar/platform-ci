@@ -17,10 +17,15 @@
 #   - the version (first group of `version-pattern`, Python `re`, multiline, in `version-file` at this commit) must be
 #     X.Y.Z (digits only), else the job fails;
 #   - no tag vX.Y.Z: publish (images first, then the annotated tag) - only when `trusted` is 'true' (build.yml job
-#     `route`: an owner push/run or a PR merge on the default branch); otherwise a notice and nothing published;
+#     `route`: an owner push/run or a PR merge on the default branch), the run is on the default branch (not a PR) and
+#     it is not a re-run by someone else than the owner or the original actor (a partial re-run keeps build's
+#     `trusted`); otherwise a notice and nothing published;
 #   - the tag on this commit: nothing (a re-run);
 #   - the tag on another commit: nothing when that commit is an ancestor and this commit did not change the version
 #     (an ordinary commit after the release); otherwise the job fails (version reused or tag outside this history).
+# A failure (version not X.Y.Z, reused version, API error) fails the run - and deploy verify takes digests only from a
+# successful run: fix it or re-run. Callers need run-level concurrency per branch (the infra template has it): two
+# overlapping releases of one version could name :X.Y.Z after the later digest.
 # The repository is read through the API (no checkout, no repository code on the runner). `imagetools create` talks to
 # the registry only (no daemon, no builder); the GHCR credentials go to a per-job DOCKER_CONFIG under RUNNER_TEMP, never
 # ~/.docker/config.json (shared by the ci-runner instances), and are removed when the step ends.
@@ -78,6 +83,9 @@ jobs:
           PATTERN: ${{ inputs.version-pattern }}
           IMAGES: ${{ inputs.images }}
           TRUSTED: ${{ inputs.trusted }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+          OWNER: karpiq24
+          TRIGGERING: ${{ github.triggering_actor }}
         run: |
           set -euo pipefail
           err=$(mktemp)
@@ -149,6 +157,10 @@ jobs:
             fi
           elif [ "$TRUSTED" != true ]; then
             echo "::notice title=version::$tag would be released, but this run is not trusted (build.yml route) - nothing published"
+          elif [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ] || [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "::notice title=version::$tag would be released, but $GITHUB_EVENT_NAME on $GITHUB_REF is not a push to $DEFAULT - nothing published"
+          elif [ "$TRIGGERING" != "$GITHUB_ACTOR" ] && [ "$TRIGGERING" != "$OWNER" ]; then
+            echo "::notice title=version::$tag would be released, but this is a re-run by $TRIGGERING of a run by $GITHUB_ACTOR - nothing published"
           else
             mkdir -p "$DOCKER_CONFIG" && chmod 700 "$DOCKER_CONFIG"
             ( umask 077; printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' "$(printf '%s:%s' "$GHCR_USER" "$GH_TOKEN" | base64 -w0)" > "$DOCKER_CONFIG/config.json" )
