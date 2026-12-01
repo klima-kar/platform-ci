@@ -85,9 +85,12 @@ WHY = re.compile(r"^WHY:\s*\S")
 GHA_PIN_VERSION = re.compile(r"^v\d+(?:\.\d+)*$")
 GHA_PIN_LINE = re.compile(r"@[0-9a-f]{40}\b")
 
-TEMPLATE_COMMENT = re.compile(r"\{#(.*?)#\}|\{%\s*comment(?:\s+\"[^\"]*\")?\s*%\}(.*?)\{%\s*endcomment\s*%\}", re.S)
-HTML_BLOCK = re.compile(
-    r"<!--(.*?)-->|<script\b([^>]*)>(.*?)</script\s*>|<style\b[^>]*>(.*?)</style\s*>", re.S | re.I)
+TEMPLATE_COMMENT_PATTERN = r"\{#(.*?)#\}|\{%\s*comment(?:\s+\"[^\"]*\")?\s*%\}(.*?)\{%\s*endcomment\s*%\}"
+TEMPLATE_COMMENT = re.compile(TEMPLATE_COMMENT_PATTERN, re.S)
+HTML_BLOCK = re.compile(TEMPLATE_COMMENT_PATTERN + r"|<!--(.*?)-->|<script\b(?P<tag>[^>]*)>(?P<script>.*?)</script\s*>"
+                        r"|<style\b[^>]*>(?P<style>.*?)</style\s*>", re.S | re.I)
+STYLE_LANG = re.compile(r"""(?:^|\s)lang\s*=\s*["']?(scss|sass|less)\b""", re.I)
+QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 CSS_URL = re.compile(r"(?<![\w-])url\(\s*(?=[^\s'\"])", re.I)
 SCRIPT_TYPE = re.compile(r"""(?:^|\s)type\s*=\s*["']?([^"'\s>]+)""", re.I)
 TEMPLATE_TAG = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}", re.S)
@@ -266,7 +269,7 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
                     i += 2 if self_closing else 1
                     element["tag"] = False
                     name, opening = element["name"], not element["closing"] and not self_closing
-                    literal = opening and bool(ASTRO_RAW_ATTRIBUTE.search(text, element["start"], i))
+                    literal = opening and bool(ASTRO_RAW_ATTRIBUTE.search(QUOTED.sub("", text[element["start"]:i])))
                     if opening and (literal or name in RAW_TEXT_ELEMENTS):
                         i = raw_element(element["start"], i, name, literal)
                     elif element["closing"]:
@@ -288,8 +291,9 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
                 continue
             tag = MARKUP_TAG.match(text, i) if ch == "<" else None
             if tag and (tag.group(2) or text.startswith(">", tag.end())):
-                name = (tag.group(2) or "").lower()
-                element.update(tag=True, closing=bool(tag.group(1)), void=name in VOID_ELEMENTS, name=name, start=i)
+                name = tag.group(2) or ""
+                element.update(tag=True, closing=bool(tag.group(1)), void=name.lower() in VOID_ELEMENTS, name=name,
+                               start=i)
                 state["code"] = True
                 i = tag.end()
                 continue
@@ -299,12 +303,21 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
         return i, False
 
     def raw_element(tag_start: int, i: int, name: str, literal: bool) -> int:
-        close = re.compile(rf"</{re.escape(name)}\s*>", re.I).search(text, i)
+        nested, close = 1, None
+        tags = re.compile(rf"<(/?){re.escape(name)}(?=[\s/>])(?:\"[^\"]*\"|'[^']*'|[^>])*?(/?)>")
+        for close in tags.finditer(text, i):
+            nested += -1 if close.group(1) else 0 if close.group(2) or not literal else 1
+            if nested == 0:
+                break
+        else:
+            close = None
         end = close.start() if close else n
         if not literal and name == "script" and is_js_script(text[tag_start:i]):
             comments.extend(js_comments(text[i:end], jsdoc_exports, state["line"] - 1, lang=lang))
         elif not literal and name == "style":
-            comments.extend(css_comments(text[i:end], state["line"] - 1, lang="css"))
+            flavor = style_flavor(text[tag_start:i])
+            comments.extend(css_comments(text[i:end], state["line"] - 1, lang="css" if flavor == "css" else "scss",
+                                         flavor=flavor))
         return skip_to(i, close.end() if close else n)
 
     def resume_markup(i: int, element: dict) -> int:
@@ -745,52 +758,76 @@ def php_comments(text: str) -> list[Comment]:
 
 
 def css_comments(text: str, line_offset: int = 0, lang: str | None = None, flavor: str = "css") -> list[Comment]:
-    """`flavor` scss/less adds `//` line comments (not inside strings or an unquoted url()); sass also ends an
-    unclosed `/*` comment at the first line indented no deeper than its own."""
+    """`flavor` scss/less adds `//` line comments (not inside strings or an unquoted url()); in sass a comment also
+    takes the following lines indented deeper than its own (an unclosed `/*` ends at the next dedent)."""
     comments: list[Comment] = []
     n = len(text)
+    pos = {"line": 1 + line_offset, "start": 0, "indent": 0, "code": False}
     previous_standalone = -1
+
+    def advance(i: int, end: int) -> int:
+        newlines = text.count("\n", i, end)
+        if newlines:
+            pos["line"] += newlines
+            pos["start"] = text.rfind("\n", i, end) + 1
+            pos["code"] = False
+        return end
+
+    def mark_code(i: int) -> None:
+        if not pos["code"]:
+            pos["code"], pos["indent"] = True, i - pos["start"]
+
     i = 0
     while i < n:
         ch = text[i]
+        if ch in " \t\r\n":
+            i = advance(i, i + 1)
+            continue
         if ch in "'\"":
-            i += 1
-            while i < n and text[i] != ch and text[i] != "\n":
-                i += 2 if text[i] == "\\" else 1
-            i += 1
+            mark_code(i)
+            j = i + 1
+            while j < n and text[j] != ch and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            i = advance(i, min(j + 1, n))
             continue
         url = CSS_URL.match(text, i) if flavor != "css" and ch in "uU" else None
         if url:
+            mark_code(i)
             close = text.find(")", url.end())
-            i = n if close < 0 else close + 1
+            i = advance(i, n if close < 0 else close + 1)
             continue
         nxt = text[i + 1: i + 2]
         if ch != "/" or not (nxt == "*" or (nxt == "/" and flavor != "css")):
+            mark_code(i)
             i += 1
             continue
-        line_start = text.rfind("\n", 0, i) + 1
-        line = text.count("\n", 0, i) + 1 + line_offset
-        standalone = not text[line_start:i].strip()
+        standalone = not pos["code"]
+        line = pos["line"]
+        limit = n
+        if flavor == "sass":
+            indent = i - pos["start"] if standalone else pos["indent"]
+            dedent = re.compile(rf"\n[ \t]{{0,{indent}}}(?=[^ \t\n])").search(text, i)
+            limit = dedent.start() if dedent else n
         if nxt == "*":
-            close = text.find("*/", i + 2)
-            end = n if close < 0 else close + 2
-            if flavor == "sass":
-                indent = len(text[line_start:i]) - len(text[line_start:i].lstrip())
-                dedent = re.compile(rf"\n(?:[ \t]{{0,{indent}}})(?=[^ \t\n])").search(text, i)
-                if dedent and (close < 0 or dedent.start() < close):
-                    close = end = dedent.start()
-            comments.append(Comment(line, block_body(text[i + 2: n if close < 0 else close]), False, standalone,
-                                    block=True, lang=lang))
+            close = text.find("*/", i + 2, limit)
+            body_end, end = (close, close + 2) if close >= 0 else (limit, limit)
+            comments.append(Comment(line, block_body(text[i + 2: body_end]), False, standalone, block=True,
+                                    lang=lang))
             previous_standalone = -1
-            i = end
-            continue
-        end = text.find("\n", i)
-        end = n if end < 0 else end
-        comments.append(Comment(line, text[i + 2: end].strip(), standalone and previous_standalone == line - 1,
-                                standalone, lang=lang))
-        previous_standalone = line if standalone else -1
-        i = end
+        else:
+            newline = text.find("\n", i)
+            end = limit if flavor == "sass" else (n if newline < 0 else newline)
+            comments.append(Comment(line, " ".join(text[i + 2: end].split()),
+                                    standalone and previous_standalone == line - 1, standalone, lang=lang))
+        i = advance(i, end)
+        if nxt == "/":
+            previous_standalone = pos["line"] if standalone else -1
     return comments
+
+
+def style_flavor(tag: str) -> str:
+    flavor = STYLE_LANG.search(tag.split(">", 1)[0])
+    return {"sass": "sass", None: "css"}.get(flavor and flavor.group(1).lower(), "scss")
 
 
 def is_js_script(tag: str) -> bool:
@@ -804,16 +841,22 @@ def regex_comments(pattern: re.Pattern[str], text: str) -> list[Comment]:
 
 
 def template_comments(text: str) -> list[Comment]:
-    """Django/Jinja and HTML comments, JavaScript <script> (template tags blanked) and <style> blocks."""
-    comments = regex_comments(TEMPLATE_COMMENT, text)
+    """Django/Jinja and HTML comments, JavaScript <script> (template tags blanked) and <style> blocks in one pass."""
+    comments: list[Comment] = []
     for m in HTML_BLOCK.finditer(text):
-        if m.group(1) is not None:
-            comments.append(Comment(text.count("\n", 0, m.start()) + 1, m.group(1).strip(), block=True))
-        elif m.group(3) is not None and is_js_script(m.group(2)):
-            code = TEMPLATE_TAG.sub(lambda t: re.sub(r"[^\n]", " ", t.group(0)), m.group(3))
-            comments += js_comments(code, line_offset=text.count("\n", 0, m.start(3)), lang="js")
-        elif m.group(4) is not None:
-            comments += css_comments(m.group(4), line_offset=text.count("\n", 0, m.start(4)), lang="css")
+        line = text.count("\n", 0, m.start()) + 1
+        if m.group("script") is not None:
+            body_line = text.count("\n", 0, m.start("script"))
+            inner = regex_comments(TEMPLATE_COMMENT, m.group("script"))
+            comments += [c._replace(line=c.line + body_line) for c in inner]
+            if is_js_script(m.group("tag")):
+                code = TEMPLATE_TAG.sub(lambda t: re.sub(r"[^\n]", " ", t.group(0)), m.group("script"))
+                comments += js_comments(code, line_offset=body_line, lang="js")
+        elif m.group("style") is not None:
+            comments += css_comments(m.group("style"), line_offset=text.count("\n", 0, m.start("style")), lang="css",
+                                     flavor=style_flavor(m.group(0)))
+        else:
+            comments.append(Comment(line, next(g for g in m.groups() if g is not None).strip(), block=True))
     return sorted(comments, key=lambda c: c.line)
 
 

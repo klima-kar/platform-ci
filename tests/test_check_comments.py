@@ -331,10 +331,14 @@ class LanguageTest(unittest.TestCase):
             "<script>",
             "  // last script",
             "</script>",
+            "{# TODO(#2) bring back <script> #}",
+            "<p>http://example.com it's</p>",
+            "<style lang=\"scss\">a { b: c; } // scss in html</style>",
         ])
         self.assertEqual(check_comments.disallowed_comments("t/a.html", text),
                          [(1, "page prose"), (3, "script prose"), (9, "module prose"), (11, "style prose"),
-                          (13, "django note"), (15, "data-type is no type"), (20, "last script")])
+                          (13, "django note"), (15, "data-type is no type"), (20, "last script"),
+                          (24, "scss in html")])
 
     def test_astro_expressions(self):
         text = "\n".join([
@@ -376,8 +380,16 @@ class LanguageTest(unittest.TestCase):
             "<script>",
             "  // root script",
             "</script>",
+            "<style lang=\"scss\">",
+            "  // scss style prose",
+            "</style>",
+            "<div is:raw><div>{x}</div>{y /* raw text */}</div>",
+            "<div data-x=\"a is:raw\">{/* quoted is:raw is no attribute */}</div>",
+            "<Script>",
+            "  // a Script component's children are markup",
+            "</Script>",
         ])
-        self.assertEqual(lines("src/a.astro", text), [2, 4, 13])
+        self.assertEqual(lines("src/a.astro", text), [2, 4, 13, 16, 19])
 
     def test_htaccess_full_line_comments(self):
         text = "# rewrite prose\nRewriteEngine On\nRewriteRule ^old$ /new [R=301,L] # inline is not a comment\n"
@@ -470,14 +482,29 @@ class LanguageTest(unittest.TestCase):
             "e { width: calc(100% / 2); }",
             "/*! keep */",
             "// noqa",
+            "f { background: URL(http://example.com/f.png); }",
         ])
         for path in ("web/a.scss", "web/a.less"):
             with self.subTest(path=path):
                 self.assertEqual(lines(path, text), [1, 2, 6, 7, 13])
         self.assertEqual(lines("web/a.css", "a { b: url(http://x//y); } // css has no line comments\n"), [])
-        sass = "a\n  /* sass block\n    continues\nb\n  color: red\n// sass line\n"
+        sass = "\n".join([
+            "a",
+            "  /* sass block",
+            "    continues",
+            "b",
+            "  color: red",
+            "// sass line",
+            "c",
+            "  /* closed */",
+            "  color: blue",
+            "// WHY: the vendor sheet",
+            "   overrides this, see https://example.com/x",
+            "d",
+            "  color: green",
+        ])
         self.assertEqual(check_comments.disallowed_comments("web/a.sass", sass),
-                         [(2, "sass block continues"), (6, "sass line")])
+                         [(2, "sass block continues"), (6, "sass line"), (8, "closed")])
 
     def test_unsupported_files_are_skipped(self):
         for path in ("README.md", "a.txt", "a.json", "docs/Dockerfile.md"):
