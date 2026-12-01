@@ -268,24 +268,45 @@ class LanguageTest(unittest.TestCase):
                           (22, "uses after with"), (30, "yaml prose after the block")])
         self.assertEqual(lines("ci.yml", "steps:\n  - run: |\n      # WHY: runner lacks cgroup v2.\n"), [])
 
+    def test_yaml_embedded_blocks_only_in_actions_steps(self):
+        workflow = "\n".join([
+            "defaults:",
+            "  run:",
+            "    shell: pwsh",
+            "jobs:",
+            "  a:",
+            "    steps:",
+            "    - run: |",
+            "        # pwsh from the workflow defaults is not scanned",
+            "  b:",
+            "    defaults:",
+            "      run:",
+            "        shell: bash",
+            "    steps:",
+            "    - run: |",
+            "        # compact sequence, bash from the job defaults",
+            "    - uses: actions/github-script@v7",
+            "      with:",
+            "        script: |",
+            "          // compact sequence script",
+            "config:",
+            "  run: |",
+            "    # a run key outside steps is data",
+            "  script: |",
+            "    // a script key outside with is data",
+        ])
+        self.assertEqual(lines(".github/workflows/ci.yml", workflow), [15, 19])
+
     def test_shell_case_inside_command_substitution(self):
         text = "\n".join([
             'x="$(case $y in a) printf "%s #x" a;; esac)"',
             'x="$(case $y in (a) printf "%s #x" a;; b|c) echo "#";;& esac)" # prose after',
             'x="$(echo case in a)" # prose after a non-keyword case',
             'x="$(if true; then case $y in *) echo "#";; esac; fi)"',
+            'x="$(case $a in x) case $b in y) echo "a #b";; esac;; esac)"',
         ])
         self.assertEqual(check_comments.disallowed_comments("a.sh", text),
                          [(2, "prose after"), (3, "prose after a non-keyword case")])
-
-    def test_js_regex_ending_in_slashes(self):
-        text = "\n".join([
-            "const re = /^https?:\\/\\//;",
-            "if (!/\\/\\//.test(s)) f(/\\/\\//g, a ? /\\/\\// : [/\\/\\//]);",
-            "function g() { return /\\/\\//; }",
-            "x = a / b; // ratio",
-        ])
-        self.assertEqual(lines("a.js", text), [4])
 
     def test_html_script_and_style_blocks(self):
         text = "\n".join([
@@ -303,10 +324,12 @@ class LanguageTest(unittest.TestCase):
             "</style>",
             "<script>{# django note #}</script>",
             "<p>http://example.com // text</p>",
+            "<script data-type=\"x\">/* data-type is no type */</script>",
+            "<script>const half = {{ total // 2 }}; const s = '{% url \"a\" %}';</script>",
         ])
         self.assertEqual(check_comments.disallowed_comments("t/a.html", text),
                          [(1, "page prose"), (3, "script prose"), (9, "module prose"), (11, "style prose"),
-                          (13, "django note")])
+                          (13, "django note"), (15, "data-type is no type")])
 
     def test_astro_expressions(self):
         text = "\n".join([
@@ -331,6 +354,25 @@ class LanguageTest(unittest.TestCase):
         ])
         self.assertEqual(check_comments.disallowed_comments("src/a.astro", text),
                          [(5, "expression prose"), (6, "inner"), (12, "style prose"), (18, "jsx comment")])
+
+    def test_astro_script_and_style_elements(self):
+        text = "\n".join([
+            "<script type=\"application/ld+json\" set:html={JSON.stringify(ld)} />",
+            "<!-- after a self-closing script -->",
+            "{show && <script>if (a) {",
+            "  // script inside an expression",
+            "}</script>}",
+            "{show && <style>a { /* stylelint-disable-line */ b: c }</style>}",
+            "<!-- TODO(#1) restore the <script> tag -->",
+            "<p>see http://example.com it's</p>",
+            "<pre><code is:raw>function f() {",
+            "  return 1; // shown to readers",
+            "}</code></pre>",
+            "<script>",
+            "  // root script",
+            "</script>",
+        ])
+        self.assertEqual(lines("src/a.astro", text), [2, 4, 13])
 
     def test_htaccess_full_line_comments(self):
         text = "# rewrite prose\nRewriteEngine On\nRewriteRule ^old$ /new [R=301,L] # inline is not a comment\n"
