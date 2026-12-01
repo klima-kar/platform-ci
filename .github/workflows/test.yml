@@ -37,21 +37,20 @@ jobs:
           DOCS_PATHS: ${{ inputs.docs-paths }}
         run: |
           set -euo pipefail
-          set -f # patterns are split by the shell - never expand them against the work tree
+          set -f # WHY: patterns are word-split unquoted - they must not glob against the work tree
           read -r label t0 < "$RUNNER_TEMP/step-times"
           echo "$label $t0 $(date +%s%3N) 0" > "$RUNNER_TEMP/step-times"
-          # path_matches PATH PATTERN... - the same rules as changes.yml.
           # shellcheck disable=SC2053 # the unquoted right-hand side is the glob match
           path_matches() {
             local path=$1 pattern; shift
             for pattern in "$@"; do
               if [[ $pattern == */ ]]; then [[ $path == "$pattern"* ]] && return 0
-              else [[ $path == $pattern ]] && return 0; fi # unquoted: glob match
+              else [[ $path == $pattern ]] && return 0; fi
             done
             return 1
           }
           docs_only=false
-          read -r -d '' -a pats <<< "$DOCS_PATHS" || true # every line, not only the first
+          read -r -d '' -a pats <<< "$DOCS_PATHS" || true
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${#pats[@]}" -gt 0 ] \
             && [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ] \
             && git diff --name-only -z --no-renames HEAD^1...HEAD > "$RUNNER_TEMP/changed-files"; then
@@ -82,7 +81,7 @@ jobs:
           [ -n "$svc" ] || { echo "::error::no test service in $CF"; exit 1; }
           echo "svc=$svc" >> "$GITHUB_OUTPUT"
           echo "test service: $svc"
-          # --profile '*': the test service may sit behind a profile (run enables it by itself, build may not)
+          # WHY: the test service may sit behind a profile - `run` enables it by itself, `build` does not.
           docker compose --profile '*' -p "$PROJ" -f "$CF" build "$svc"
       - name: Tests in containers
         if: steps.scope.outputs.docs-only != 'true'
@@ -90,7 +89,7 @@ jobs:
           SVC: ${{ steps.build.outputs.svc }}
         run: |
           t0=$(date +%s%3N); trap 'rc=$?; echo "tests $t0 $(date +%s%3N) $rc" >> "$RUNNER_TEMP/step-times"' EXIT
-          # --build stays: images of other services the tests depend on are built here (cache hit for $SVC)
+          # WHY: --build also builds the images of services the tests depend on (a cache hit for $SVC).
           docker compose -p "$PROJ" -f "$CF" run --rm --build -T "$SVC"
       - name: Cleanup
         if: always() && steps.scope.outputs.docs-only != 'true'

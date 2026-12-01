@@ -203,10 +203,10 @@ class LanguageTest(unittest.TestCase):
             "  - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # setup node prose",
             "  - name: run",
             "    run: |",
-            "      # inside yaml block scalar",
+            "      # shellcheck disable=SC2086",
             "      echo '# literal'",
             "  - run: |2-",
-            "      # inside indented block scalar",
+            "      # prose inside an indented run block",
             "    env:",
             "      URL: 'https://example.com/#frag'",
             "      A: 1 # WHY: runner lacks cgroup memory stats",
@@ -223,12 +223,119 @@ class LanguageTest(unittest.TestCase):
             "# zizmor: ignore[artipacked]",
             "#",
         ])
-        self.assertEqual(lines(".github/workflows/ci.yml", text), [1, 5, 15, 16, 21, 22, 26])
+        self.assertEqual(lines(".github/workflows/ci.yml", text), [1, 5, 11, 15, 16, 21, 22, 26])
 
     def test_yaml_block_scalar_end(self):
-        text = "jobs:\n  a:\n    run: |\n      # data\n    # prose at the key indent\n  - x\n"
+        text = "jobs:\n  a:\n    text: |\n      # data\n    # prose at the key indent\n  - x\n"
         self.assertEqual(lines("a.yaml", text), [5])
         self.assertEqual(lines("a.yaml", "- |\n  # data\n# prose\n"), [3])
+
+    def test_yaml_embedded_run_and_github_script_blocks(self):
+        text = "\n".join([
+            "steps:",
+            "  - run: |",
+            "      # install prose",
+            "      echo '# literal' # inline prose",
+            "      # shellcheck disable=SC2086",
+            "  - shell: python",
+            "    run: |",
+            "      x = 1  # noqa: E501",
+            "      # python prose",
+            "  - shell: pwsh",
+            "    run: |",
+            "      # other shells are not scanned",
+            "  - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1",
+            "    with:",
+            "      script: |",
+            "        const re = /^https?:\\/\\//;",
+            "        // js prose",
+            "        // eslint-disable-next-line no-console",
+            "        # shell directive is no JS comment",
+            "  - with:",
+            "      script: |",
+            "        // uses after with",
+            "    uses: actions/github-script@v7",
+            "  - uses: appleboy/ssh-action@v1",
+            "    with:",
+            "      script: |",
+            "        # remote shell script of another action",
+            "  - run: |",
+            "      x=1",
+            "    # yaml prose after the block",
+        ])
+        self.assertEqual(check_comments.disallowed_comments("ci.yml", text),
+                         [(3, "install prose"), (4, "inline prose"), (9, "python prose"), (17, "js prose"),
+                          (22, "uses after with"), (30, "yaml prose after the block")])
+        self.assertEqual(lines("ci.yml", "steps:\n  - run: |\n      # WHY: runner lacks cgroup v2.\n"), [])
+
+    def test_shell_case_inside_command_substitution(self):
+        text = "\n".join([
+            'x="$(case $y in a) printf "%s #x" a;; esac)"',
+            'x="$(case $y in (a) printf "%s #x" a;; b|c) echo "#";;& esac)" # prose after',
+            'x="$(echo case in a)" # prose after a non-keyword case',
+            'x="$(if true; then case $y in *) echo "#";; esac; fi)"',
+        ])
+        self.assertEqual(check_comments.disallowed_comments("a.sh", text),
+                         [(2, "prose after"), (3, "prose after a non-keyword case")])
+
+    def test_js_regex_ending_in_slashes(self):
+        text = "\n".join([
+            "const re = /^https?:\\/\\//;",
+            "if (!/\\/\\//.test(s)) f(/\\/\\//g, a ? /\\/\\// : [/\\/\\//]);",
+            "function g() { return /\\/\\//; }",
+            "x = a / b; // ratio",
+        ])
+        self.assertEqual(lines("a.js", text), [4])
+
+    def test_html_script_and_style_blocks(self):
+        text = "\n".join([
+            "<!-- page prose -->",
+            "<script>",
+            "  // script prose",
+            "  const s = '<!-- not a comment -->';",
+            "  // eslint-disable-next-line no-console",
+            "  const re = /^https?:\\/\\//;",
+            "</script>",
+            "<script type=\"text/x-template\"><p>http://example.com</p></script>",
+            "<script type=\"module\">f(); /* module prose */</script>",
+            "<style>",
+            "  a { color: red; } /* style prose */",
+            "</style>",
+            "<script>{# django note #}</script>",
+            "<p>http://example.com // text</p>",
+        ])
+        self.assertEqual(check_comments.disallowed_comments("t/a.html", text),
+                         [(1, "page prose"), (3, "script prose"), (9, "module prose"), (11, "style prose"),
+                          (13, "django note")])
+
+    def test_astro_expressions(self):
+        text = "\n".join([
+            "---",
+            "const items = [1];",
+            "---",
+            "<ul>{items.map((i) => (",
+            "  // expression prose",
+            "  <li class=\"a//b\" data-x={i > 1 ? 'x//y' : `//`}>it's http://example.com {i}<br>{i /* inner */}</li>",
+            "))}</ul>",
+            "<p>{a < b && <><b>bold</b> // jsx text</>}</p>",
+            "<Comp onClick={() => go(/\\/\\//)} /> // markup text",
+            "{ok ? <A/> : null} // markup text again",
+            "<style>",
+            "  a { color: red; } /* style prose */",
+            "</style>",
+            "{",
+            "  // WHY: Astro renders this on the server.",
+            "  render()",
+            "}",
+            "<p>{/* jsx comment */}</p>",
+        ])
+        self.assertEqual(check_comments.disallowed_comments("src/a.astro", text),
+                         [(5, "expression prose"), (6, "inner"), (12, "style prose"), (18, "jsx comment")])
+
+    def test_htaccess_full_line_comments(self):
+        text = "# rewrite prose\nRewriteEngine On\nRewriteRule ^old$ /new [R=301,L] # inline is not a comment\n"
+        self.assertEqual(lines("public/.htaccess", text), [1])
+        self.assertEqual(lines(".htaccess", "# WHY: the host ignores ErrorDocument.\nOptions -Indexes\n"), [])
 
     def test_python_scanner(self):
         text = "\n".join([
@@ -272,7 +379,8 @@ class LanguageTest(unittest.TestCase):
                 ("scripts/tool", "#!/usr/bin/env perl\n", "perl"), ("scripts/tool", "#!/usr/bin/env node\n", "js"),
                 ("scripts/tool", "no shebang", None), ("a.yml", "", "yaml"), ("a.yaml", "", "yaml"),
                 ("a.css", "", "css"), ("a.php", "", "php"), ("a.pl", "", "perl"), ("a.pm", "", "perl"),
-                ("a.bash", "", "sh"), ("a.toml", "", None)):
+                ("a.bash", "", "sh"), ("a.toml", "", None), ("public/.htaccess", "", "apache"),
+                (".htaccess", "", "apache"), ("a.htaccess.bak", "", None)):
             with self.subTest(path=path, text=text):
                 self.assertEqual(detect(path, text), expected)
 
