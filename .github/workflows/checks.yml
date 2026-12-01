@@ -33,13 +33,12 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          # A PR here must not grade itself with the checkers it changes: run the base commit's copies (HEAD^1 of the
-          # merge checkout); the PR's own copy only when the base has none yet (this PR). The guards job below runs
-          # the PR's copies through guards.yml to test the plumbing.
+          # WHY: a PR must not grade itself with the checkers it changes - the base commit's copies run here, the PR's
+          # own copy only when the base has none yet; the guards job runs the PR's copies to test the plumbing.
           base=''
           if [ "$EVENT" = pull_request ]; then
             if [ "$(git rev-parse -q --verify 'HEAD^2' || true)" = "$PR_HEAD" ]; then base='HEAD^1'; else base=$PR_BASE; fi
-            git cat-file -e "$base^{commit}" # fails without the history (fetch-depth: 0) instead of running the PR's copy
+            git cat-file -e "$base^{commit}"
           fi
           for f in actions/agents/agents_check.py actions/gate-files/gate_files.py \
                    actions/comments/check_comments.py actions/docs-budget/docs_check.py; do
@@ -64,9 +63,7 @@ jobs:
           tar -xzf "$tool_dir/$archive" -C "$tool_dir" actionlint
           level=error; [ "$LINT_MODE" = enforce ] || level=warning
           rc=0
-          # no file arguments: every workflow under .github/workflows (*.yml and *.yaml) with .github/actionlint.yaml
           "$tool_dir/actionlint" -format "{{range \$e := .}}::$level file={{\$e.Filepath}},line={{\$e.Line}},col={{\$e.Column}},title=actionlint::{{\$e.Message}}\\n{{end}}" || rc=$?
-          # observe mode tolerates findings only (exit 1); a broken config or bad flags (2, 3) still fail
           if [ "$rc" != 0 ]; then
             if [ "$LINT_MODE" = enforce ] || [ "$rc" != 1 ]; then exit "$rc"; fi
             echo "- :warning: actionlint: problems found (observe mode, job passes) - see the annotations" >> "$GITHUB_STEP_SUMMARY"
@@ -85,7 +82,6 @@ jobs:
           tar -xzf "$tool_dir/$archive" -C "$tool_dir" zizmor
           rc=0
           "$tool_dir/zizmor" --format github . || rc=$?
-          # observe mode tolerates findings only (exit 10-14); errors (config, API) still fail
           if [ "$rc" != 0 ]; then
             if [ "$LINT_MODE" = enforce ] || [ "$rc" -lt 10 ] || [ "$rc" -gt 14 ]; then exit "$rc"; fi
             echo "- :warning: zizmor: findings (observe mode, job passes) - see the annotations" >> "$GITHUB_STEP_SUMMARY"
