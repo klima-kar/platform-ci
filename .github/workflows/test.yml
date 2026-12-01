@@ -1,9 +1,3 @@
-# Tests of a platform project (ADR-0001 §4.6): compose.dev.yml + the test service named in x-platform.test.
-# Call from a project repo: uses: klima-kar/platform-ci/.github/workflows/test.yml@<sha>
-# docs-paths (infra #228): on a pull_request whose every changed file matches these patterns (documentation only) the
-# job skips the build and the tests and still ends green - required checks and deploy verify need a finished job, not a
-# skipped one. Pushes and other events always test. Pattern rules: the same as `filters` in changes.yml.
-# Step times go to the job summary ($GITHUB_STEP_SUMMARY), checkout included.
 name: test
 on:
   workflow_call:
@@ -28,14 +22,14 @@ jobs:
     timeout-minutes: 30
     env:
       CF: ${{ inputs.compose-file }}
-      # compose project name unique per repo and run - a self-hosted runner shares its daemon with other repos
+      # WHY: a self-hosted runner shares its Docker daemon with other repositories and runs.
       PROJ: ci-${{ github.event.repository.name }}-${{ github.run_id }}
     steps:
       - name: Start timer
         run: echo "checkout $(date +%s%3N)" > "$RUNNER_TEMP/step-times"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2 # on a PR the merge commit and its parents: enough for HEAD^1...HEAD
+          fetch-depth: 2
           persist-credentials: false
       - name: Scope (documentation only?)
         id: scope

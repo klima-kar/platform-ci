@@ -1,34 +1,3 @@
-# Release from the project's version file (ADR-0006 §2 in infra): when the version names a release that has no tag yet,
-# point the tag vX.Y.Z at this commit and give every image just built the name :X.Y.Z - the same digest, no rebuild.
-# Call after build.yml on a push to the default branch, with its outputs:
-#   version:
-#     needs: build
-#     uses: klima-kar/platform-ci/.github/workflows/version.yml@<sha>
-#     with:
-#       version-file: pyproject.toml
-#       version-pattern: '^version\s*=\s*"([^"]+)"'
-#       images: ${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}
-#       trusted: ${{ needs.build.outputs.trusted }}
-#       runs-on: ${{ needs.build.outputs.runs-on }}
-#     permissions:
-#       contents: write # the vX.Y.Z tag
-#       packages: write # the :X.Y.Z name
-# Rules (tests/test_version_workflow.py):
-#   - the version (first group of `version-pattern`, Python `re`, multiline, in `version-file` at this commit) must be
-#     X.Y.Z (digits only), else the job fails;
-#   - no tag vX.Y.Z: publish (images first, then the annotated tag) - only when `trusted` is 'true' (build.yml job
-#     `route`: an owner push/run or a PR merge on the default branch), the run is on the default branch (not a PR) and
-#     it is not a re-run by someone else than the owner or the original actor (a partial re-run keeps build's
-#     `trusted`); otherwise a notice and nothing published;
-#   - the tag on this commit: nothing (a re-run);
-#   - the tag on another commit: nothing when that commit is an ancestor and this commit did not change the version
-#     (an ordinary commit after the release); otherwise the job fails (version reused or tag outside this history).
-# A failure (version not X.Y.Z, reused version, API error) fails the run - and deploy verify takes digests only from a
-# successful run: fix it or re-run. Callers need run-level concurrency per branch (the infra template has it): two
-# overlapping releases of one version could name :X.Y.Z after the later digest.
-# The repository is read through the API (no checkout, no repository code on the runner). `imagetools create` talks to
-# the registry only (no daemon, no builder); the GHCR credentials go to a per-job DOCKER_CONFIG under RUNNER_TEMP, never
-# ~/.docker/config.json (shared by the ci-runner instances), and are removed when the step ends.
 name: version
 on:
   workflow_call:
@@ -89,6 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           err=$(mktemp)
+          # WHY: ci-runner instances share ~/.docker/config.json - GHCR credentials stay in a per-job DOCKER_CONFIG.
           export DOCKER_CONFIG="$RUNNER_TEMP/docker-version"
           trap 'rm -f "$err"; rm -rf "$DOCKER_CONFIG"' EXIT
           fail() { echo "::error title=version::$*" >&2; exit 1; } # stderr: also from inside $(...)

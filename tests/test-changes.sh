@@ -1,14 +1,9 @@
 #!/usr/bin/env bash
-# tests/test-changes.sh - local test of the path matching in changes.yml and test.yml (docs-only scope).
-# Runs the real `run:` blocks of those workflow steps against a throwaway git repo with a PR-like merge commit,
-# with GITHUB_* files faked in a temp dir. Needs bash, git, jq and python3 with PyYAML. No CI here yet: run it
-# before a PR that touches either workflow (`bash tests/test-changes.sh`).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 fails=0
 
-# step_script WORKFLOW STEP_ID - print the run: block of the step with that id.
 step_script() {
   python3 - "$ROOT/$1" "$2" <<'EOF'
 import sys, yaml
@@ -23,8 +18,6 @@ EOF
 step_script .github/workflows/changes.yml match > "$TMP/match.sh"
 step_script .github/workflows/test.yml scope > "$TMP/scope.sh"
 
-# repo FILE... - a fresh repo: main gets a base commit and moves on (other.txt), the PR branch changes FILE...,
-# HEAD is the merge commit of the PR into main (what actions/checkout gives on pull_request).
 repo() {
   rm -rf "$TMP/repo"; mkdir -p "$TMP/repo"; cd "$TMP/repo"
   git init -q -b main; git config user.email t@t; git config user.name t
@@ -37,14 +30,13 @@ repo() {
   git merge -q --no-ff --allow-unrelated-histories -m merge pr
 }
 
-# run_step SCRIPT EVENT - run a step script like the runner does (bash -e -o pipefail), outputs in $TMP/out.
 run_step() {
   : > "$TMP/out"; : > "$TMP/summary"; echo "checkout 1000" > "$TMP/step-times"
   GITHUB_EVENT_NAME=$2 GITHUB_OUTPUT="$TMP/out" GITHUB_STEP_SUMMARY="$TMP/summary" RUNNER_TEMP="$TMP" \
     bash --noprofile --norc -eo pipefail "$TMP/$1" > "$TMP/log" 2>&1
 }
 out() { sed -n "s/^$1=//p" "$TMP/out"; }
-check() { # check NAME EXPECTED ACTUAL
+check() {
   if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected [$2], got [$3]"; cat "$TMP/log"; fails=$((fails + 1)); fi
 }
 
@@ -65,7 +57,6 @@ repo web/deep/site.css
 run_step match.sh pull_request
 check "pr: * crosses /" '{"backend":false,"frontend":true,"docs":false}' "$(out sets)"
 
-# a rename on the PR branch counts as delete + add
 repo
 git checkout -q pr; git mv src/app.py src/main.py; git commit -qm rename
 git checkout -q main; git merge -q --no-ff -m merge2 pr
@@ -95,8 +86,7 @@ check "failed diff: everything" true "$(out all)"
 PATH="$TMP/shim:$PATH" DOCS_PATHS='*' run_step scope.sh pull_request
 check "failed diff: tests run" false "$(out docs-only)"
 
-# test.yml scope: documentation only?
-export DOCS_PATHS=$'*.md\ndocs/ LICENSE' # a multi-line input: every line counts
+export DOCS_PATHS=$'*.md\ndocs/ LICENSE'
 repo docs/new.md README.md LICENSE
 run_step scope.sh pull_request
 check "docs-only pr" true "$(out docs-only)"
@@ -121,7 +111,7 @@ run_step scope.sh pull_request
 check "empty diff: tests run" false "$(out docs-only)"
 
 repo docs/new.md
-touch "$TMP/repo/docs/zz.md" # set -f: a pattern must not expand against the work tree
+touch "$TMP/repo/docs/zz.md"
 DOCS_PATHS='docs/*.md' run_step scope.sh pull_request
 check "glob not expanded against files" true "$(out docs-only)"
 

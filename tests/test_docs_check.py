@@ -106,7 +106,7 @@ class CheckTest(unittest.TestCase):
     def test_baseline_may_shrink_never_grow(self):
         self.repo.write("docs/old.md", "y" * 20_000)
         self.assertEqual(self.repo.check("--init")[0], 0)
-        self.assertEqual(self.repo.baseline(), {})  # untracked files are not frozen
+        self.assertEqual(self.repo.baseline(), {})
         self.repo.commit().check("--init")
         self.assertEqual(self.repo.baseline(), {"docs/old.md": 20_000})
         self.pr().write("docs/old.md", "y" * 19_000).commit()
@@ -122,7 +122,7 @@ class CheckTest(unittest.TestCase):
         code, out = self.repo.check("--base", "main", "--mode", "enforce")
         self.assertEqual(code, 0, out)
         self.assertIn("notice: docs/b.md: 15001 B", out)
-        self.assertEqual(self.repo.check("--mode", "enforce")[0], 1)  # whole tree without --base
+        self.assertEqual(self.repo.check("--mode", "enforce")[0], 1)
 
     def test_forbidden_names_only_when_added(self):
         self.repo.write("TODO.md")
@@ -133,7 +133,7 @@ class CheckTest(unittest.TestCase):
         self.assertIn("deploy/unraid.md: ephemeral doc name", out)
         self.assertIn("GitHub Issues", out)
         self.assertNotIn("TODO.md", out)
-        self.assertIn("TODO.md: ephemeral", self.repo.check()[1])  # whole tree without --base
+        self.assertIn("TODO.md: ephemeral", self.repo.check()[1])
 
     def test_rename_to_forbidden_name_counts_as_added(self):
         self.repo.write("docs/notes.md")
@@ -158,6 +158,40 @@ class CheckTest(unittest.TestCase):
         self.repo.write("a.md", "y" * 18_000).write("b.md", "y" * 100).git("rm", "-q", "c.md").commit()
         self.repo.check("--prune")
         self.assertEqual(self.repo.baseline(), {"a.md": 18_000})
+
+    def test_stale_entry_for_a_missing_file_fails_in_enforce(self):
+        self.repo.write("docs/old.md", "y" * 20_000).commit().check("--init")
+        self.pr().git("rm", "-q", "docs/old.md").commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("error: .docs-baseline.json: stale entry docs/old.md (the file is gone or out of scope)", out)
+        code, out = self.repo.check("--base", "main")
+        self.assertEqual(code, 0, out)
+        self.assertIn("warning: .docs-baseline.json: stale entry docs/old.md", out)
+
+    def test_stale_entry_for_a_file_within_the_budget_fails_in_enforce(self):
+        self.repo.write("docs/old.md", "y" * 20_000).commit().check("--init")
+        self.pr().write("docs/old.md", "y" * 15_000).commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("stale entry docs/old.md (15000 B <= 15000 B)", out)
+        self.assertEqual(self.repo.check("--prune")[0], 0)
+        self.assertEqual(self.repo.baseline(), {})
+        self.assertEqual(self.repo.check("--base", "main", "--mode", "enforce")[0], 0)
+
+    def test_stale_entry_counts_even_when_the_change_does_not_touch_it(self):
+        self.repo.write(".docs-baseline.json", json.dumps({"docs/gone.md": 20_000}))
+        self.pr().write("README.md").commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("stale entry docs/gone.md", out)
+
+    def test_entry_still_above_the_budget_is_not_stale(self):
+        self.repo.write("docs/old.md", "y" * 20_000).commit().check("--init")
+        self.pr().write("docs/old.md", "y" * 15_001).commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("stale", out)
 
     def test_bad_config(self):
         self.repo.write(".github/docs-budget.json", '{"max_bytes": "many"}').commit()

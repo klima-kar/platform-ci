@@ -123,7 +123,6 @@ class VersionTest(unittest.TestCase):
                 self.assertEqual((docker, self.posts(gh)), ([], []))
                 self.assertIn(message, result.stdout)
                 self.assertEqual(out["released"], "false")
-        # the owner re-running the bot's merge run may publish
         result, gh, docker, out = self.run_release(self.routes(), actor="devbox-bot[bot]", triggering="karpiq24")
         self.assertEqual(out["released"], "true", result.stdout + result.stderr)
 
@@ -215,7 +214,6 @@ class VersionTest(unittest.TestCase):
         self.assertFalse((self.tmp / "runner-temp" / "docker-version").exists(), "credentials left behind")
 
     def test_concurrent_tag_creation(self):
-        # a concurrent run created the ref between the lookup and the POST: fine on this commit, an error elsewhere
         for second, ok in (({"body": {"object": {"type": "commit", "sha": SHA}}}, True),
                            ({"body": {"object": {"type": "commit", "sha": OLD}}}, False)):
             with self.subTest(ok=ok):

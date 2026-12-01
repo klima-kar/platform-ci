@@ -118,7 +118,6 @@ def run_step(step_id: str, tmp: Path, routes: dict, env: dict,
     full = {"HOME": str(tmp), "GITHUB_OUTPUT": str(tmp / "output"), "GITHUB_STEP_SUMMARY": str(tmp / "summary"),
             "GITHUB_REPOSITORY": "klima-kar/app", "GITHUB_SHA": SHA, "RUNNER_TEMP": str(tmp / "runner-temp"),
             **gh.env(), **env}
-    # the runner's default shell for `run:` without `shell:` is `bash -e {0}`
     result = subprocess.run(["bash", "--noprofile", "--norc", "-e", str(script)], env=full, cwd=tmp,
                             capture_output=True, text=True, check=False)
     return result, gh
@@ -164,7 +163,6 @@ class PruneTest(unittest.TestCase):
         versions = [version(1, 1, "sha-1"), version(2, 30, "sha-2"), version(3, 50, "sha-3"), version(4, 70, "sha-4"),
                     version(5, 90, "sha-5"), version(6, 2), version(7, 25), version(8, 100)]
         result, gh = self.prune(self.routes(versions), keep="3")
-        # tagged 1-3 newest kept, 4-5 deleted; untagged 6 (2 h) kept, 7 (25 h) and 8 (100 h) deleted
         self.assertEqual(self.deleted(gh), [4, 5, 7, 8])
         self.assertIn("deleted 4 version(s)", result.stdout)
         self.assertIn("deleted 4 old version(s)", (self.tmp / "summary").read_text(encoding="utf-8"))
@@ -182,18 +180,15 @@ class PruneTest(unittest.TestCase):
 
     def test_protects_the_current_digest(self):
         versions = [version(i, i * 10, f"sha-{i}") for i in range(1, 9)]
-        # current = 5, outside the newest 2 on purpose (e.g. a re-run of an older build)
         result, gh = self.prune(self.routes(versions), keep="2", current=5)
         self.assertEqual(self.deleted(gh), [3, 4, 6, 7, 8])
         self.assertIn("kept the newest 2 tagged and the current digest", result.stdout)
-        # the retired deploy/production.yml and deploy/* lookups (release-pr.yml) are gone
         self.assertFalse(any("deploy" in c for c in gh.calls()))
 
     def test_release_versions_are_never_deleted(self):
         versions = [version(1, 1, "sha-1"), version(2, 30, "sha-2", "1.4.0"), version(3, 50, "sha-3"),
                     version(4, 70, "sha-4", "1.3.10"), version(5, 90, "sha-5", "1.3.0-rc1"), version(6, 100, "latest")]
         _, gh = self.prune(self.routes(versions), keep="1")
-        # 2 and 4 carry X.Y.Z (version.yml); "1.3.0-rc1" and "latest" are not releases
         self.assertEqual(self.deleted(gh), [3, 5, 6])
 
     def test_untagged_current_digest_is_kept(self):
@@ -236,7 +231,7 @@ class PruneTest(unittest.TestCase):
     def test_missing_version_on_delete_continues(self):
         versions = [version(1, 1, "sha-1"), version(2, 30, "sha-2"), version(3, 50, "sha-3")]
         routes = self.routes(versions)
-        routes[f"DELETE {PKG}/versions/2"] = {"status": 404}  # pruned meanwhile by a concurrent build
+        routes[f"DELETE {PKG}/versions/2"] = {"status": 404}
         result, gh = self.prune(routes, keep="1")
         self.assertEqual(self.deleted(gh), [2, 3])
         self.assertIn("deleted 1 version(s)", result.stdout)
@@ -365,7 +360,6 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(out, self.LOCAL)
         out, _, _ = self.route(actor="devbox-bot[bot]", triggering="karpiq24", pulls=self.MERGED)
         self.assertEqual(out, self.LOCAL)
-        # the owner re-running a direct bot push does not make that push trusted
         out, _, _ = self.route(actor="devbox-bot[bot]", triggering="karpiq24")
         self.assertEqual(out, self.FALLBACK)
 
@@ -375,7 +369,6 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_build_only_runs_where_asked_without_buildkit(self):
-        # push: false (a PR) holds no credentials: no gate, never the remote BuildKit, never trusted
         out, log, calls = self.route(push="false", ref="refs/pull/7/merge", event="pull_request",
                                      actor="devbox-bot[bot]", buildkit="tcp://buildkitd:1234")
         self.assertEqual(out, {**self.LOCAL, "trusted": "false"})
@@ -455,7 +448,6 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(out["name"], f"image-digest-klimakar-kb-harvest-sha256-{7:064x}")
         self.assertRegex(out["name"], r"^image-digest-[a-z0-9._-]+-sha256-[0-9a-f]{64}$")
-        # never the former per-project name that deploy verify matched as ^image-digest-sha256-<hex>$
         self.assertNotRegex(out["name"], r"^image-digest-sha256-[0-9a-f]{64}$")
         self.assertEqual(Path(out["path"]).read_text(encoding="utf-8"),
                          f"ghcr.io/klima-kar/klimakar-kb-harvest@{digest(7)}\n")
