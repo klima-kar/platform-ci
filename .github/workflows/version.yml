@@ -61,7 +61,7 @@ jobs:
           # WHY: ci-runner instances share ~/.docker/config.json - GHCR credentials stay in a per-job DOCKER_CONFIG.
           export DOCKER_CONFIG="$RUNNER_TEMP/docker-version"
           trap 'rm -f "$err"; rm -rf "$DOCKER_CONFIG"' EXIT
-          fail() { echo "::error title=version::$*" >&2; exit 1; }
+          fail() { echo "::error title=version::$*" >&2; exit 1; } # WHY: stderr, so the annotation survives a call inside $(...)
           why() { local s; s=$(grep -o 'HTTP [0-9][0-9][0-9]' "$err" | head -n1 || true); printf '%s' "${s:-$(head -n1 "$err")}"; }
           repo=$GITHUB_REPOSITORY sha=$GITHUB_SHA
 
@@ -140,6 +140,7 @@ jobs:
                        -f type=commit --jq .sha 2>"$err") || fail "tag object $tag: $(why)"
             if ! gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$object" >/dev/null 2>"$err"; then
               reason=$(why)
+              # WHY: a concurrent run may have created the same tag meanwhile - only a tag on another commit fails.
               [ "$(tag_commit "$tag")" = "$sha" ] || fail "tag $tag: $reason"
             fi
             released=true

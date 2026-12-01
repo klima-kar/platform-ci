@@ -10,8 +10,9 @@ Languages: .py, .js/.mjs/.cjs/.ts/.tsx/.jsx, .html (HTML and Django/Jinja commen
 (HTML comments, JS/TS frontmatter, `{expressions}` with nested JSX, <script> and <style>), .sh/.bash, .yml/.yaml,
 .css, .php, .pl/.pm, Dockerfile* (not Dockerfile.md), .htaccess and extensionless scripts with a shebang (python,
 perl, node, sh/bash). Shell, YAML, Python, JS and PHP: standalone and inline comments (strings, heredocs, `$#`,
-`${#a[@]}`, arithmetic and `case` patterns are not comments). YAML block scalars are data, except `run:` (shell, or
-Python with `shell: python`; other shells skipped) and actions/github-script `script:` (JS), checked as that language.
+`${#a[@]}`, arithmetic and `case` patterns are not comments). YAML block scalars are data, except in GitHub Actions
+steps: `run:` is shell (Python with `shell: python`, also from `defaults.run.shell`; other shells skipped) and the
+`script:` input of actions/github-script is JS. Template tags in an .html <script> are blanked; Astro `is:raw` is text.
 Dockerfile, Perl and .htaccess: full-line `#` comments only.
 Directives are scoped per language (e.g. `noqa` only in Python, `shellcheck` only in shell, `syntax=` only in a
 Dockerfile, `global` only in a JS block comment); `# vX.Y.Z` after a 40-hex `uses:` SHA pin is allowed in YAML.
@@ -86,7 +87,9 @@ TEMPLATE_COMMENT = re.compile(
     r"\{#(.*?)#\}|\{%\s*comment(?:\s+\"[^\"]*\")?\s*%\}(.*?)\{%\s*endcomment\s*%\}|<!--(.*?)-->", re.S)
 SCRIPT_BLOCK = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.S | re.I)
 STYLE_BLOCK = re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.S | re.I)
-SCRIPT_TYPE = re.compile(r"""\btype\s*=\s*["']?([^"'\s>]+)""", re.I)
+SCRIPT_TYPE = re.compile(r"""(?:^|\s)type\s*=\s*["']?([^"'\s>]+)""", re.I)
+TEMPLATE_TAG = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}", re.S)
+ASTRO_RAW_ATTRIBUTE = re.compile(r"\sis:raw\b")
 JS_SCRIPT_TYPE = re.compile(r"(?:text|application)/(?:java|ecma)script|module", re.I)
 MARKUP_TAG = re.compile(r"<(/?)([A-Za-z][\w.:-]*)?")
 VOID_ELEMENTS = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -110,7 +113,7 @@ YAML_BLOCK_SCALAR = re.compile(r"(?:^|\s|:\s*|-\s*)[|>](?:\d+[+-]?|[+-]?\d*)$")
 YAML_SEQUENCE_KEY = re.compile(r"^([ ]*-\s+)[^:\s][^:]*:")
 YAML_KEY = re.compile(r"^( *)(- +)?([A-Za-z_][\w.-]*)[ \t]*:(?:[ \t]+(.*))?$")
 SHELL_CASE_WORD = re.compile(r"(case|in|esac)(?=[\s;&|()]|$)")
-SHELL_COMMAND_START = re.compile(r"(?:^|[;&|({!]|\b(?:then|do|else|elif|if|while|until))\s*$")
+SHELL_COMMAND_START = re.compile(r"(?:^|[;&|(){!]|\b(?:then|do|else|elif|if|while|until))\s*$")
 
 
 class Comment(NamedTuple):
@@ -259,9 +262,13 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
                     self_closing = ch == "/"
                     i += 2 if self_closing else 1
                     element["tag"] = False
-                    if element["closing"]:
+                    name, opening = element["name"], not element["closing"] and not self_closing
+                    literal = opening and bool(ASTRO_RAW_ATTRIBUTE.search(text, element["start"], i))
+                    if opening and (literal or name in RAW_TEXT_ELEMENTS):
+                        i = raw_element(element["start"], i, name, literal)
+                    elif element["closing"]:
                         element["depth"] -= 1
-                    elif not self_closing and not element["void"]:
+                    elif opening and not element["void"]:
                         element["depth"] += 1
                     if element["depth"] <= 0 and not element["root"]:
                         return i, True
@@ -279,11 +286,7 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
             tag = MARKUP_TAG.match(text, i) if ch == "<" else None
             if tag and (tag.group(2) or text.startswith(">", tag.end())):
                 name = (tag.group(2) or "").lower()
-                if element["root"] and not tag.group(1) and name in RAW_TEXT_ELEMENTS:
-                    close = re.compile(rf"</{name}\s*>", re.I).search(text, tag.end())
-                    i = skip_to(i, close.end() if close else n)
-                    continue
-                element.update(tag=True, closing=bool(tag.group(1)), void=name in VOID_ELEMENTS)
+                element.update(tag=True, closing=bool(tag.group(1)), void=name in VOID_ELEMENTS, name=name, start=i)
                 state["code"] = True
                 i = tag.end()
                 continue
@@ -292,6 +295,15 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
             i += 1
         return i, False
 
+    def raw_element(tag_start: int, i: int, name: str, literal: bool) -> int:
+        close = re.compile(rf"</{re.escape(name)}\s*>", re.I).search(text, i)
+        end = close.start() if close else n
+        if not literal and name == "script" and is_js_script(text[tag_start:i]):
+            comments.extend(js_comments(text[i:end], jsdoc_exports, state["line"] - 1, lang=lang))
+        elif not literal and name == "style":
+            comments.extend(css_comments(text[i:end], state["line"] - 1, lang="css"))
+        return skip_to(i, close.end() if close else n)
+
     def resume_markup(i: int, element: dict) -> int:
         i, done = markup_tail(i, element)
         if done:
@@ -299,7 +311,7 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
         return i
 
     def new_element(root: bool) -> dict:
-        return {"root": root, "depth": 0, "tag": False, "closing": False, "void": False}
+        return {"root": root, "depth": 0, "tag": False, "closing": False, "void": False, "name": "", "start": 0}
 
     i = resume_markup(0, new_element(True)) if markup else 0
     while i < n:
@@ -529,45 +541,81 @@ def _yaml_key(raw: str) -> tuple[int, str, str, bool] | None:
     return len(m.group(1)) + len(m.group(2) or ""), m.group(3), value, bool(m.group(2))
 
 
-def _yaml_mapping(lines: list[str], index: int) -> tuple[dict[str, str], int | None]:
-    """Keys of the mapping holding the key on line INDEX and the line of its parent key."""
-    column = _yaml_key(lines[index])[0]
-    keys: dict[str, str] = {}
-    parent = None
-    for step, j in ((-1, index), (1, index + 1)):
-        while 0 <= j < len(lines):
-            raw = lines[j]
-            j += step
-            if not raw.strip() or raw.strip().startswith("#"):
-                continue
-            key = _yaml_key(raw)
-            indent = len(raw) - len(raw.lstrip(" "))
-            if key and key[0] == column and (step < 0 or not key[3]):
-                keys.setdefault(key[1], key[2])
-                if key[3]:
-                    break
-            elif indent < column:
-                if step < 0 and key:
-                    parent = j - step
-                break
-    return keys, parent
+class _YamlMapping:
+    def __init__(self, column: int, parent: int | None):
+        self.column = column
+        self.parent = parent
+        self.keys: dict[str, tuple[str, int]] = {}
+        self.last: int | None = None
 
 
-def _yaml_embedded_language(lines: list[str], index: int) -> str | None:
-    """Language of a block scalar: `run:` (shell, or Python with `shell: python`) and actions/github-script `script:`."""
-    key = _yaml_key(lines[index])
-    if not key:
+class _YamlTree:
+    """Block mappings of a YAML document by indentation: the mapping of each key line and of each parent key."""
+
+    def __init__(self):
+        self.stack: list[_YamlMapping] = []
+        self.of_line: dict[int, _YamlMapping] = {}
+        self.children: dict[int, _YamlMapping] = {}
+        self.names: dict[int, str] = {}
+
+    def add(self, index: int, raw: str) -> None:
+        key = _yaml_key(raw)
+        if key is None:
+            return
+        column, name, value, item = key
+        anchor = len(raw) - len(raw.lstrip(" ")) if item else column
+        while self.stack and (self.stack[-1].column > anchor or (item and self.stack[-1].column == column)):
+            self.stack.pop()
+        if not self.stack or self.stack[-1].column != column or item:
+            mapping = _YamlMapping(column, self.stack[-1].last if self.stack else None)
+            if mapping.parent is not None:
+                self.children.setdefault(mapping.parent, mapping)
+            self.stack.append(mapping)
+        mapping = self.stack[-1]
+        mapping.keys.setdefault(name, (value, index))
+        mapping.last = index
+        self.of_line[index] = mapping
+        self.names[index] = name
+
+    def child(self, index: int | None, *path: str) -> int | None:
+        for name in path:
+            mapping = self.children.get(index) if index is not None else None
+            if mapping is None or name not in mapping.keys:
+                return None
+            index = mapping.keys[name][1]
+        return index
+
+    def step(self, index: int) -> _YamlMapping | None:
+        mapping = self.of_line.get(index)
+        return mapping if mapping and self.names.get(mapping.parent) == "steps" else None
+
+    def default_shell(self, index: int | None) -> str:
+        while index is not None:
+            mapping = self.of_line[index]
+            shell = self.child(mapping.keys.get("defaults", ("", None))[1], "run", "shell")
+            if shell is not None:
+                return self.of_line[shell].keys["shell"][0]
+            index = mapping.parent
+        return ""
+
+    def embedded_language(self, index: int) -> str | None:
+        """Language of a GitHub Actions block scalar: a step's `run:` (shell, Python with `shell: python`, other
+        shells skipped) and the `script:` input of actions/github-script (JS)."""
+        name = self.names.get(index)
+        if name == "run":
+            step = self.step(index)
+            if step is None:
+                return None
+            shell = step.keys["shell"][0] if "shell" in step.keys else self.default_shell(step.parent)
+            if shell.startswith("python"):
+                return "python"
+            return "sh" if shell in ("", "sh", "bash") or shell.startswith(("sh ", "bash ")) else None
+        if name == "script":
+            parent = self.of_line[index].parent
+            step = self.step(parent) if parent is not None and self.names.get(parent) == "with" else None
+            uses = step.keys.get("uses", ("", 0))[0] if step else ""
+            return "js" if uses.startswith("actions/github-script@") else None
         return None
-    siblings, parent = _yaml_mapping(lines, index)
-    if key[1] == "run":
-        shell = siblings.get("shell", "")
-        if shell.startswith("python"):
-            return "python"
-        return "sh" if shell in ("", "sh", "bash") or shell.startswith(("sh ", "bash ")) else None
-    if key[1] == "script" and parent is not None and (_yaml_key(lines[parent]) or (0, ""))[1] == "with":
-        uses = _yaml_mapping(lines, parent)[0].get("uses", "")
-        return "js" if uses.startswith("actions/github-script@") else None
-    return None
 
 
 def _embedded_comments(lang: str, block: list[str], line_offset: int) -> list[Comment]:
@@ -584,28 +632,19 @@ def _embedded_comments(lang: str, block: list[str], line_offset: int) -> list[Co
 
 def yaml_comments(text: str) -> list[Comment]:
     comments: list[Comment] = []
-    lines = text.split("\n")
+    tree = _YamlTree()
+    blocks: list[tuple[int, list[str]]] = []
     previous_standalone = -1
     block_indent: int | None = None
-    block: list[str] = []
-    block_lang: str | None = None
-    block_start = 0
-
-    def flush_block() -> None:
-        if block_lang and block:
-            comments.extend(_embedded_comments(block_lang, block, block_start))
-        block.clear()
-
-    for number, raw in enumerate(lines, start=1):
+    for number, raw in enumerate(text.split("\n"), start=1):
         indent = len(raw) - len(raw.lstrip(" "))
         stripped = raw.strip()
         if block_indent is not None:
             if not stripped or indent > block_indent:
-                block.append(raw)
+                blocks[-1][1].append(raw)
                 previous_standalone = -1
                 continue
             block_indent = None
-            flush_block()
         if stripped.startswith("#"):
             comments.append(Comment(number, stripped[1:].strip(), previous_standalone == number - 1, True, raw))
             previous_standalone = number
@@ -634,15 +673,19 @@ def yaml_comments(text: str) -> list[Comment]:
                 comment_start = i
                 break
             i += 1
+        if stripped:
+            tree.add(number - 1, raw)
         code = (raw[:comment_start] if comment_start >= 0 else raw).rstrip()
         if YAML_BLOCK_SCALAR.search(code):
             sequence_key = YAML_SEQUENCE_KEY.match(raw)
             block_indent = len(sequence_key.group(1)) if sequence_key else indent
-            block_lang = _yaml_embedded_language(lines, number - 1)
-            block_start = number
+            blocks.append((number, []))
         if comment_start >= 0:
             comments.append(Comment(number, raw[comment_start + 1:].strip(), False, False, raw))
-    flush_block()
+    for header, block in blocks:
+        lang = tree.embedded_language(header - 1)
+        if lang and block:
+            comments.extend(_embedded_comments(lang, block, header))
     return sorted(comments, key=lambda c: c.line)
 
 
@@ -721,16 +764,21 @@ def css_comments(text: str, line_offset: int = 0, lang: str | None = None) -> li
     return comments
 
 
-def embedded_blocks(text: str, start: int = 0, lang: str | None = None) -> tuple[list[Comment], list[tuple[int, int]]]:
-    """Comments of JavaScript <script> and <style> blocks and the spans they cover."""
+def is_js_script(tag: str) -> bool:
+    script_type = SCRIPT_TYPE.search(tag)
+    return script_type is None or bool(JS_SCRIPT_TYPE.fullmatch(script_type.group(1)))
+
+
+def embedded_blocks(text: str) -> tuple[list[Comment], list[tuple[int, int]]]:
+    """Comments of JavaScript <script> (template tags blanked) and <style> blocks and the spans they cover."""
     comments: list[Comment] = []
     spans = []
-    for m in SCRIPT_BLOCK.finditer(text, start):
+    for m in SCRIPT_BLOCK.finditer(text):
         spans.append((m.start(), m.end()))
-        script_type = SCRIPT_TYPE.search(m.group(1))
-        if script_type is None or JS_SCRIPT_TYPE.fullmatch(script_type.group(1)):
-            comments += js_comments(m.group(2), line_offset=text.count("\n", 0, m.start(2)), lang=lang or "js")
-    for m in STYLE_BLOCK.finditer(text, start):
+        if is_js_script(m.group(1)):
+            code = TEMPLATE_TAG.sub(lambda t: re.sub(r"[^\n]", " ", t.group(0)), m.group(2))
+            comments += js_comments(code, line_offset=text.count("\n", 0, m.start(2)), lang="js")
+    for m in STYLE_BLOCK.finditer(text):
         spans.append((m.start(), m.end()))
         comments += css_comments(m.group(1), line_offset=text.count("\n", 0, m.start(1)), lang="css")
     return comments, spans
@@ -753,8 +801,7 @@ def astro_comments(text: str, jsdoc_exports: bool) -> list[Comment]:
     if front:
         comments += js_comments(front.group(1) or "", jsdoc_exports, line_offset=1)
         offset = front.end()
-    comments += js_comments(text[offset:], line_offset=text.count("\n", 0, offset), markup=True)
-    comments += embedded_blocks(text, offset, lang="astro")[0]
+    comments += js_comments(text[offset:], jsdoc_exports, text.count("\n", 0, offset), markup=True)
     return sorted(comments, key=lambda c: c.line)
 
 

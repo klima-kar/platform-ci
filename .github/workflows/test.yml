@@ -50,7 +50,7 @@ jobs:
             return 1
           }
           docs_only=false
-          read -r -d '' -a pats <<< "$DOCS_PATHS" || true
+          read -r -d '' -a pats <<< "$DOCS_PATHS" || true # WHY: -d '' reads every line and returns 1 at EOF
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${#pats[@]}" -gt 0 ] \
             && [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ] \
             && git diff --name-only -z --no-renames HEAD^1...HEAD > "$RUNNER_TEMP/changed-files"; then

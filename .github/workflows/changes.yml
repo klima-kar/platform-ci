@@ -74,7 +74,7 @@ jobs:
             else
               mapfile -d '' files < "$RUNNER_TEMP/changed-files"
               if [ "${#files[@]}" -eq 0 ]; then echo "::warning::changes: empty diff - treating everything as changed"
-              elif [ "${#files[@]}" -gt 3000 ]; then
+              elif [ "${#files[@]}" -gt 3000 ]; then # WHY: a longer list may not fit a job output - fail open
                 echo "::warning::changes: ${#files[@]} changed files (over 3000) - treating everything as changed"; files=()
               else all=false; fi
             fi
