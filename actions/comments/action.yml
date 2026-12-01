@@ -1,11 +1,3 @@
-# Comment policy (check_comments.py, port of the ERP's bin/check-comments): a new comment must be a tool directive, a
-# license header, TODO(#issue) or `WHY: <reason>`; existing ones are frozen in .comment-baseline.json. "Who touches,
-# fixes": only comments in files the PR changes count, the rest are notices. Mode auto (default) runs in observe mode
-# only when the repository opted in (.comment-baseline.json or .github/comment-policy.json), otherwise it is skipped
-# with a notice - a project that bumps the SHA is not flooded with its legacy comments.
-# Caller: actions/checkout with fetch-depth: 0, then
-#   - uses: klima-kar/platform-ci/actions/comments@<sha>
-# Opt in: python3 check_comments.py . --init, commit .comment-baseline.json (a gate file - say so in the PR).
 name: comments
 description: Comment policy - directives, TODO(#issue) and WHY only, baseline ratchet
 inputs:

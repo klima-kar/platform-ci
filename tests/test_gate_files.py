@@ -128,7 +128,7 @@ class GateFilesTest(unittest.TestCase):
     def test_base_not_fetched(self):
         result = subprocess.run([sys.executable, str(SCRIPT), str(self.root), "--base", "0" * 40], env=ENV,
                                 capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 0)  # a notice never fails the job
+        self.assertEqual(result.returncode, 0)
         self.assertIn("fetch-depth: 0", result.stdout)
 
 

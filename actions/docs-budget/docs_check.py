@@ -17,7 +17,8 @@ depth; a pattern also matches everything below a directory it names.
 the rest are notices. Without --base the whole tree counts (local runs, pre-commit, push).
 Modes: observe (default; findings are warnings, exit 0) and enforce (findings fail, exit 1).
 Baseline helpers: --init (freezes every oversized file at its size), --prune (drops entries of files that are gone or
-fit the budget and lowers the others to their current size; never adds).
+fit the budget and lowers the others to their current size; never adds). A stale entry (a file that is gone or fits
+the budget) is a finding wherever it is, so the baseline only shrinks.
 --self-test runs the sensitivity test on synthetic repositories (exit 2 when the check no longer trips).
 
 Standalone on purpose (Python 3.9+ stdlib, git), like agents_check.py: public repositories copy it and run the
@@ -93,7 +94,7 @@ class Config:
 class Finding:
     path: str
     message: str
-    counts: bool  # True = the change touched it (or no base): error in enforce mode
+    counts: bool
 
 
 def load_config(repo: Path) -> Config:
@@ -190,7 +191,17 @@ def check(repo: Path, base: str | None, config: Config) -> list[Finding]:
     if base:
         changed, added = changed_files(repo, base)
     findings = []
-    for rel, size in sizes(repo, config, files).items():
+    current = sizes(repo, config, files)
+    for rel, cap in sorted(baseline.items()):
+        if rel not in current:
+            reason = "the file is gone or out of scope"
+        elif current[rel] <= config.max_bytes:
+            reason = f"{current[rel]} B <= {config.max_bytes} B"
+        else:
+            continue
+        findings.append(Finding(config.baseline_file, f"{config.baseline_file}: stale entry {rel} ({reason}) - remove "
+                                "it (--prune)", True))
+    for rel, size in current.items():
         cap = max(config.max_bytes, baseline.get(rel, 0))
         if size > cap:
             frozen = f" (frozen at {baseline[rel]} B in {config.baseline_file} - it may only shrink)" \
@@ -271,7 +282,6 @@ def self_test() -> int:
 
     big = "x" * (DEFAULT_MAX_BYTES + 1)
     frozen = {"docs/old.md": "y" * 20_000, DEFAULT_BASELINE: json.dumps({"docs/old.md": 20_000})}
-    # (name, files in the base commit, files changed in the PR, expected exit in enforce mode, output fragment)
     cases = [
         ("oversized .md added", {"README.md": "# r\n"}, {"docs/a.md": big}, 1, "docs/a.md: 15001 B"),
         (".md at the limit", {"README.md": "# r\n"}, {"docs/a.md": "x" * DEFAULT_MAX_BYTES}, 0, "docs-budget: ok"),
@@ -282,6 +292,9 @@ def self_test() -> int:
         ("new deploy/unraid.md", {"README.md": "# r\n"}, {"deploy/unraid.md": "# d\n"}, 1, "deploy/unraid.md"),
         ("new lower-case plan", {"README.md": "# r\n"}, {"docs/x_plan.md": "# p\n"}, 1, "*_PLAN.md"),
         ("excluded CHANGELOG.md", {"README.md": "# r\n"}, {"CHANGELOG.md": big}, 0, "docs-budget: ok"),
+        ("stale entry, file under the budget", frozen, {"docs/old.md": "y" * 100}, 1, "stale entry docs/old.md"),
+        ("stale entry, file gone", {DEFAULT_BASELINE: json.dumps({"docs/gone.md": 20_000})}, {"README.md": "x"}, 1,
+         "stale entry docs/gone.md (the file is gone"),
     ]
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:

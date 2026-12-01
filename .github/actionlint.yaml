@@ -1,5 +1,5 @@
-# actionlint configuration (checks.yml). actionlint 1.7.12 does not know the self-repository syntax `uses: $/<path>`
-# (GitHub changelog 2026-07-30, runner >= 2.336.0) - drop this ignore once a release supports it.
+# WHY: actionlint 1.7.12 rejects the self-repository `uses: $/<path>` (runner >= 2.336.0); drop the ignore once a
+# release supports it.
 paths:
   .github/workflows/**/*.yml:
     ignore:

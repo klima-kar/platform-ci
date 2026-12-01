@@ -1,32 +1,3 @@
-# Production image -> GHCR by digest (ADR-0001 §4.6, ADR-0006 §2 in infra). One call per image (`image`, `dockerfile`,
-# `target`); several images of one repository = several calls.
-# push: true (default, a push to the default branch - condition in the caller): tag sha-<commit>, OCI labels
-#   revision/source (checked by `deploy verify` in infra), artifact image-digest-<name>-sha256-<hex> with one line
-#   <image>@sha256:<hex> (deploy verify accepts only a digest uploaded by a push run for that commit), GHCR retention.
-#   No provenance/SBOM - one manifest.
-# push: false (a PR, replaces the projects' own image-check job): the same build, nothing logged in, pushed, uploaded or
-#   pruned; the `digest` output stays empty.
-# Outputs `trusted` and `runs-on` (job `route`) feed version.yml: it publishes only when `trusted` is 'true'.
-# Runner (stacks/ci-runner/ in infra, ADR-0013): the caller passes `runs-on` (JSON) from CI_BUILD_RUNS_ON / CI_RUNS_ON.
-# Build modes (job `route`):
-#   - local:  self-hosted runner with a Docker daemon (the ci-runner VM) and empty `buildkit` - buildx `docker` driver =
-#             the daemon's own BuildKit and its shared layer cache, no GHA cache;
-#   - remote: non-empty `buildkit` (tcp://host:port) - a runner without a Docker daemon builds on a remote BuildKit with its
-#             own cache (unused since infra#675, kept for callers pinned to it; never used with push: false);
-#   - hosted: GitHub-hosted runner (ubuntu-latest) - buildx docker-container with the GHA cache (`cache-scope`).
-# Job `route` (API only, no repository code) marks a run trusted only for the default branch and either a push/run by
-# the owner or a commit that is the merge of a PR into it (Merge in T3 on the devbox is done by the devbox bot account).
-# A re-run by someone else than the owner or the original actor (github.triggering_actor) is not trusted.
-# A pushing build goes to a self-hosted runner or a remote BuildKit only when trusted; anything else (a direct bot push,
-# another ref, a foreign re-run) falls back to ubuntu-latest. GitHub-hosted `runs-on` needs no gate; push: false holds
-# no credentials and runs where the caller asked (the test job already builds PR code there). The gate protects the
-# GHCR credentials, not the shared daemon's layer cache: PR code builds and tests on the same ci-runner daemon.
-# "Re-run failed jobs" keeps route's outputs from the first attempt: the build job checks the triggering actor again
-# (step rerun) before any credentials on a self-hosted runner; version.yml does the same.
-# GHCR credentials on self-hosted runners live in a per-job DOCKER_CONFIG under RUNNER_TEMP (several runners share the
-# `runner` user's home and one daemon on the ci-runner VM), never in ~/.docker/config.json, and are removed after the job.
-# Caller permissions (every call, also push: false - GitHub checks them before any `if`): contents: read,
-# packages: write, pull-requests: read.
 name: build
 on:
   workflow_call:
@@ -149,7 +120,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # image = full name; name = its last path segment (artifact name); scope = GHA cache scope
       - id: name
         env:
           IMG: ${{ inputs.image }}
@@ -161,7 +131,7 @@ jobs:
           [[ "$image" =~ ^[a-z0-9.-]+(:[0-9]+)?/([a-z0-9._-]+/)*[a-z0-9._-]+$ ]] || { echo "::error::invalid image name: $image"; exit 1; }
           scope=${SCOPE:-${image#*/}}
           { echo "image=$image"; echo "name=${image##*/}"; echo "scope=${scope//\//-}"; } >> "$GITHUB_OUTPUT"
-      # A partial re-run reuses route's outputs: a self-hosted push still needs the owner or the original actor.
+      # WHY: "Re-run failed jobs" reuses route's outputs from the first attempt.
       - id: rerun
         if: ${{ inputs.push && needs.route.outputs.mode != 'hosted' }}
         env:
@@ -173,8 +143,8 @@ jobs:
             echo "::error::job re-run by $TRIGGERING of a run by $GITHUB_ACTOR on a self-hosted runner - re-run the whole workflow (route sends it to ubuntu-latest)"
             exit 1
           fi
-      # Self-hosted (local, remote): GHCR credentials and buildx state in the job's temporary directory (RUNNER_TEMP -
-      # the runner empties it after every job; removed explicitly in the last step too).
+      # WHY: runners on the ci-runner VM share the `runner` home and one daemon, so GHCR credentials never go to
+      # ~/.docker/config.json.
       - name: per-job Docker config
         if: ${{ needs.route.outputs.mode != 'hosted' }}
         run: |
@@ -186,7 +156,6 @@ jobs:
         if: ${{ needs.route.outputs.mode != 'remote' }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # local: the daemon's own BuildKit (shared NVMe layer cache), no separate buildkit container
           driver: ${{ needs.route.outputs.mode == 'local' && 'docker' || 'docker-container' }}
       - if: ${{ inputs.push && needs.route.outputs.mode != 'remote' }}
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
@@ -194,8 +163,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Remote BuildKit (runner without a Docker daemon; `docker login` needs one): GHCR credentials written directly to
-      # config.json in the per-job DOCKER_CONFIG. `route` picks remote only for a trusted push.
+      # WHY: `docker login` needs a Docker daemon, which a remote BuildKit runner lacks.
       - id: remote
         if: ${{ needs.route.outputs.mode == 'remote' }}
         env:
@@ -210,8 +178,6 @@ jobs:
           docker buildx create --name "$name" --driver remote "$BUILDKIT" >/dev/null
           docker buildx inspect --bootstrap "$name" >/dev/null
           echo "builder=$name" >> "$GITHUB_OUTPUT"
-      # push: false leaves no tag on the runner's daemon (an untagged result is removed by the VM's daily cleanup) and
-      # only reads the GHA cache, like the projects' former image-check job.
       - id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -226,11 +192,8 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          # self-hosted builders keep their own persistent layer cache - the GHA cache only on GitHub's runners
           cache-from: ${{ needs.route.outputs.mode == 'hosted' && format('type=gha,scope={0}', steps.name.outputs.scope) || '' }}
           cache-to: ${{ inputs.push && needs.route.outputs.mode == 'hosted' && format('type=gha,mode=max,scope={0}', steps.name.outputs.scope) || '' }}
-      # The digest artifact (F-0129 in infra): image-digest-<name>-sha256-<hex>, one line <image>@sha256:<hex>. The name
-      # never matches the projects' former image-digest-sha256-<hex> jobs, so both can run during the migration.
       - id: artifact
         if: ${{ inputs.push }}
         env:
@@ -252,12 +215,6 @@ jobs:
           path: ${{ steps.artifact.outputs.path }}
           if-no-files-found: error
           retention-days: 90
-      # GHCR retention (tests/test_build_workflow.py): keep the newest `prune-keep` tagged versions and the digest just
-      # pushed, and never a release (a tag X.Y.Z from version.yml); delete older tagged versions and untagged ones older than 24 h (build pushes single manifests, so an
-      # untagged version is an orphan, not a platform child). Production digests live in infra (stacks/<project>/.env),
-      # out of reach here: `prune-keep` must cover the builds since the last deployment.
-      # Public packages are skipped (others may pull them). Any API problem (403: the repository lacks Admin access to
-      # the package - Package settings -> Manage Actions access) is a warning; the step never fails the build.
       - id: prune
         name: prune old GHCR versions
         if: ${{ inputs.push }}

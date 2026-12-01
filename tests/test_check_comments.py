@@ -105,7 +105,210 @@ class PolicyTest(unittest.TestCase):
         self.assertTrue(custom.in_scope("bin/run"))
         self.assertFalse(custom.in_scope("tests/a.py"))
         self.assertFalse(custom.in_scope("src/a_pb2.py"))
-        self.assertTrue(custom.in_scope("src/migrations/1.py"))  # exclude replaces the defaults
+        self.assertTrue(custom.in_scope("src/migrations/1.py"))
+
+
+def lines(path: str, text: str, policy: check_comments.Policy | None = None) -> list[int]:
+    return [line for line, _ in check_comments.disallowed_comments(path, text, policy)]
+
+
+class LanguageTest(unittest.TestCase):
+    def test_js_scanner(self):
+        text = "\n".join([
+            "#!/usr/bin/env node",
+            "// prose line",
+            "//",
+            "const url = 'https://example.com//not-a-comment';",
+            "const re = /^https?:\\/\\/[^/]+\\//;",
+            "const tpl = `prefix ${a / 2} // still template`;",
+            "// WHY: external API returns 200 on soft errors.",
+            "// Continuation stays allowed.",
+            "const ok = 1; // TODO(#42) remove after migration",
+            "const msg = 'cześć'; // i18n-pl",
+            "/* global fetch */",
+            "const multi = 'a\\\nb';",
+            "/* block prose */",
+            "const nested = `a ${`b ${c}`} // x`; // inline prose",
+            "x = a / b; // ratio",
+            "if (/#/.test(s)) f(); /* globals x */",
+            "// global prose in a line comment",
+            "/*! preserved license */",
+        ])
+        self.assertEqual(lines("scripts/app.mjs", text), [2, 3, 14, 15, 16, 18])
+
+    def test_js_directive_scope(self):
+        self.assertEqual(lines("a.js", "// eslint-disable-next-line\n// shellcheck disable=SC1\n// noqa\n"), [2, 3])
+        self.assertEqual(lines("a.ts", "// @ts-expect-error\n// syntax=docker/dockerfile:1\n"), [2])
+
+    def test_empty_and_bare_why(self):
+        self.assertEqual(lines("scripts/empty-why.mjs", "// WHY:\n// WHY:   \nconst x = 1;\n"), [1, 2])
+        self.assertEqual(check_comments.disallowed_comments("a.py", "#\nx = 1\n"), [(1, "(empty comment)")])
+        self.assertEqual(lines("a.py", "# WHY: reason\n#\n# more\n"), [2, 3])
+        self.assertEqual(lines("a.py", "# WHY:\n# continuation\n"), [1, 2])
+        self.assertEqual(lines("a.sh", "x=1 #\n"), [1])
+        self.assertEqual(lines("a.yml", "a: 1 # WHY:\n"), [1])
+
+    def test_shell_scanner(self):
+        text = "\n".join([
+            "#!/usr/bin/env bash",
+            "# ci-inputs: scripts/tool.sh",
+            "# shellcheck disable=SC2034",
+            "#clearLog=true",
+            "#description=Sync runner network",
+            "# gitleaks:allow",
+            "arr=(a b)",
+            'echo "${#arr[@]}" $# foo#bar',
+            "if [ ${#arr[@]} -eq 0 ]; then echo ok; fi",
+            'grep -q ok <<<"$var"',
+            "mask=$(( 1 << 4 ))",
+            "(( mask << 1 ))",
+            'x="$(printf "%s # %s" a b)"',
+            "# global settings prose",
+            "# check=not-dockerfile",
+            "cat <<'EOF'",
+            "# inside heredoc is data, not a comment",
+            "EOF",
+            "# prose comment",
+            "x=1 # inline prose",
+            "tok='fake-token' # gitleaks:allow",
+            "# WHY: Unraid mounts /boot as FAT32 without symlinks.",
+            "# Keep files flat.",
+            "echo 'błąd' # i18n-pl",
+            "printf $'a\\'# b' x",
+            "y=${v#prefix} z=${v##*/}",
+            "cat <<-END",
+            "\t# tab-indented heredoc data",
+            "\tEND",
+            "f() { :; } # after a function",
+            "s='multi",
+            "# inside a multi-line string",
+            "end'",
+            "a=1;# after a semicolon",
+            "cmd | tee x #after a pipe",
+        ])
+        self.assertEqual(lines("scripts/tool.sh", text), [14, 15, 19, 20, 30, 34, 35])
+
+    def test_shell_shebang_and_directive_scope(self):
+        self.assertEqual(lines("bin/tool", "#!/bin/bash\nx=1 # set x\n# noqa\n"), [2, 3])
+        self.assertEqual(lines("a.bash", "# shellcheck source=/dev/null\n. ./x\n"), [])
+        self.assertEqual(lines("bin/tool", "#!/usr/bin/env zsh\n# prose\n"), [2])
+
+    def test_yaml_scanner(self):
+        pin = "@11bd71901bbe5b1630ceea73d27597364c9af683"
+        text = "\n".join([
+            "# workflow prose",
+            "name: ci",
+            "steps:",
+            f"  - uses: actions/checkout{pin} # v4.2.2",
+            "  - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # setup node prose",
+            "  - name: run",
+            "    run: |",
+            "      # inside yaml block scalar",
+            "      echo '# literal'",
+            "  - run: |2-",
+            "      # inside indented block scalar",
+            "    env:",
+            "      URL: 'https://example.com/#frag'",
+            "      A: 1 # WHY: runner lacks cgroup memory stats",
+            "      B: 2 # trailing prose",
+            "      C: \"a # b\" # quoted then prose",
+            "      D: >-",
+            "        # folded text",
+            "",
+            "        # still folded",
+            "      E: it's # plain scalar with an apostrophe",
+            "  - uses: actions/cache@v4 # v4.0.0",
+            "    with: {key: 'x#y'} # yamllint disable-line",
+            "# yaml-language-server: $schema=x.json",
+            "# zizmor: ignore[artipacked]",
+            "#",
+        ])
+        self.assertEqual(lines(".github/workflows/ci.yml", text), [1, 5, 15, 16, 21, 22, 26])
+
+    def test_yaml_block_scalar_end(self):
+        text = "jobs:\n  a:\n    run: |\n      # data\n    # prose at the key indent\n  - x\n"
+        self.assertEqual(lines("a.yaml", text), [5])
+        self.assertEqual(lines("a.yaml", "- |\n  # data\n# prose\n"), [3])
+
+    def test_python_scanner(self):
+        text = "\n".join([
+            "#!/usr/bin/env python3",
+            '"""Module docstring',
+            "# not a comment",
+            '"""',
+            's = "value # not a comment"',
+            "x = 1  # noqa: E501",
+            "y = 2  # prose inline",
+            "# prose standalone",
+            "# eslint-disable-line",
+            "z = 3  # type: ignore[attr]",
+            "# gitleaks:allow",
+        ])
+        self.assertEqual(lines("scripts/tool.py", text), [7, 8, 9])
+
+    def test_dockerfile(self):
+        text = "\n".join([
+            "# syntax=docker/dockerfile:1",
+            "# build stage prose",
+            "FROM alpine:3.21",
+            "# WHY: upstream image lacks ca-certificates",
+            "RUN apk add --no-cache ca-certificates",
+            "# hadolint ignore=DL3018",
+            "# check=skip=JSONArgsRecommended",
+            "# shellcheck disable=SC1",
+        ])
+        self.assertEqual(lines("devbox/template/demo/Dockerfile", text), [2, 8])
+        self.assertEqual(lines("x/Containerfile.dev", "# prose\n"), [1])
+        self.assertEqual(lines("x/app.dockerfile", "# prose\n"), [1])
+        self.assertEqual(lines("a.py", "# syntax=docker/dockerfile:1\n"), [1])
+
+    def test_language_detection(self):
+        detect = check_comments.language
+        for path, text, expected in (
+                ("docs/readme.md", "# heading", None), ("docs/Dockerfile.md", "# heading", None),
+                ("Dockerfile.txt", "", None), ("Dockerfile", "", "dockerfile"), ("Dockerfile.dev", "", "dockerfile"),
+                ("Containerfile", "", "dockerfile"), ("x.Dockerfile", "", "dockerfile"),
+                ("scripts/tool", "#!/bin/bash\necho 1\n", "sh"), ("scripts/tool", "#!/usr/bin/env python3\n", "python"),
+                ("scripts/tool", "#!/usr/bin/env perl\n", "perl"), ("scripts/tool", "#!/usr/bin/env node\n", "js"),
+                ("scripts/tool", "no shebang", None), ("a.yml", "", "yaml"), ("a.yaml", "", "yaml"),
+                ("a.css", "", "css"), ("a.php", "", "php"), ("a.pl", "", "perl"), ("a.pm", "", "perl"),
+                ("a.bash", "", "sh"), ("a.toml", "", None)):
+            with self.subTest(path=path, text=text):
+                self.assertEqual(detect(path, text), expected)
+
+    def test_perl(self):
+        text = "#!/usr/bin/env perl\n# prose header\n# WHY: redact bearer headers.\ns/a/b/g;\n## no critic (Foo)\n"
+        self.assertEqual(lines("scripts/redact", text), [2])
+        self.assertEqual(lines("lib/X.pm", "# prose\nmy $x = 1; # inline is not scanned\n"), [1])
+
+    def test_php(self):
+        text = "\n".join([
+            "<?php",
+            "#[AllowDynamicProperties]",
+            "// php prose",
+            "$u = 'http://example.com//x';",
+            "/* block */",
+            "$a = 1; # hash prose",
+            "// phpcs:ignore",
+            "$s = \"a # b // c\";",
+        ])
+        self.assertEqual(lines("stacks/web/index.php", text), [3, 5, 6])
+
+    def test_css(self):
+        text = "/* css prose */\nbody { color: #fff; }\na::before { content: '/* not */'; }\n/* stylelint-disable */\n"
+        self.assertEqual(lines("web/a.css", text), [1])
+        self.assertEqual(lines("web/a.css", "/*\n * multi\n */\n/*! keep */\n"), [1])
+
+    def test_unsupported_files_are_skipped(self):
+        for path in ("README.md", "a.txt", "a.json", "docs/Dockerfile.md"):
+            with self.subTest(path=path):
+                self.assertEqual(lines(path, "# prose\n// prose\n"), [])
+
+    def test_extra_directives_apply_to_every_language(self):
+        policy = check_comments.Policy({"extra_directives": [r"generated\b"]})
+        for path in ("a.py", "a.sh", "a.yml", "Dockerfile", "a.pl"):
+            with self.subTest(path=path):
+                self.assertEqual(lines(path, "# generated by tool\n", policy), [])
 
 
 class Repo:
