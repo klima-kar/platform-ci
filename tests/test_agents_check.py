@@ -66,7 +66,7 @@ class LayoutTest(unittest.TestCase):
 
     def assert_report(self, repo: Repo, notices: int, *fragments: str) -> str:
         code, out = repo.check()
-        self.assertEqual(code, 0, out)  # without --base: report only
+        self.assertEqual(code, 0, out)
         self.assertEqual(out.count("notice: "), notices, out)
         for fragment in fragments:
             self.assertIn(fragment, out)
@@ -201,7 +201,7 @@ class BudgetTest(unittest.TestCase):
         self.assertIn("error: no symlink .claude/skills", out)
 
     def test_description_forms(self):
-        o = "o" * 194  # each form below parses to exactly 201 characters
+        o = "o" * 194
         cases = {
             "plain multi-line": f"description: {o}\n  two ab\n",
             "folded block": f"description: >\n  {o}\n  two ab\n",
@@ -230,7 +230,7 @@ class BudgetTest(unittest.TestCase):
         code, out = self.r.check("--base", "0" * 40, "--mode", "enforce")
         self.assertEqual(code, 2)
         self.assertIn("fetch-depth: 0", out)
-        code, out = self.r.check("--base", "0" * 40)  # observe mode never fails the job
+        code, out = self.r.check("--base", "0" * 40)
         self.assertEqual(code, 0, out)
         self.assertIn("report only (observe mode)", out)
 
@@ -302,7 +302,7 @@ class BudgetTest(unittest.TestCase):
         """Checkout of refs/pull/N/merge: --base HEAD^1 counts only the PR's own changes."""
         self.r.write("README.md", "pr\n").commit()
         self.r.git("switch", "-q", "main")
-        self.r.write("CLAUDE.md", "q" * 20_000).commit()  # merged to main after the PR branched
+        self.r.write("CLAUDE.md", "q" * 20_000).commit()
         self.r.git("merge", "-q", "--no-ff", "-m", "merge", "pr")
         code, out = self.r.check("--base", "HEAD^1", "--mode", "enforce")
         self.assertEqual(code, 0, out)

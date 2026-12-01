@@ -1,17 +1,3 @@
-# Changed files of a PR and one output per path set named by the calling repository (infra #228).
-# Call: uses: klima-kar/platform-ci/.github/workflows/changes.yml@<sha>
-#   with:
-#     filters: |
-#       backend: src/ pyproject.toml uv.lock
-#       frontend: web/ package.json package-lock.json
-# then in a later job: if: fromJSON(needs.changes.outputs.sets).backend
-# Pattern rules (the same as `docs-paths` in test.yml): patterns are separated by spaces; one ending with "/" is a
-# directory prefix; any other is a bash glob matched against the whole path, where `*` also crosses "/"
-# (`*.md` = Markdown anywhere, `docs/*.png` = PNG files anywhere under docs/).
-# Scope: on a pull_request the files the PR changes - `git diff HEAD^1...HEAD` of the merge commit GitHub checks out
-# (diff from the merge base with the target branch as merged; renames count as delete + add). Any other event (push to
-# the default branch, workflow_dispatch, schedule) = everything: all = true and every set = true.
-# Only git and jq on the runner - no third-party actions.
 name: changes
 on:
   workflow_call:
@@ -48,8 +34,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
         with:
-          # the merge commit and its parents: enough for HEAD^1...HEAD. No filter/sparse-checkout: on a self-hosted
-          # runner the next job reuses this .git, and a partial clone without credentials breaks its git commands
+          # WHY: no filter or sparse checkout - a self-hosted runner reuses this .git in the next job, and a partial
+          # clone without credentials breaks its git commands.
           fetch-depth: 2
           persist-credentials: false
       - name: Match changed files against the sets

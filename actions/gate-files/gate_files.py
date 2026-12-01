@@ -39,7 +39,7 @@ DEFAULT_PATTERNS: dict[str, list[str]] = {
 
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
     pattern = pattern.strip().rstrip("/")
-    anchored = "/" in pattern  # `/Makefile` = only the root one, as in .gitignore
+    anchored = "/" in pattern
     pattern = pattern.lstrip("/")
     out, i = "", 0
     while i < len(pattern):
@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         patterns = {**DEFAULT_PATTERNS, f"this repository ({REPO_LIST})": repo_patterns(repo, args.base)}
         hits = match(changed_files(repo, args.base), patterns)
-    except RuntimeError as exc:  # never fails the job - a notice that cannot run says so
+    except RuntimeError as exc:
         text = f"gate-files: {exc} - skipped"
         print(f"::warning title=gate files::{escape(text)}" if args.github else f"warning: {text}")
         return 0
