@@ -326,10 +326,15 @@ class LanguageTest(unittest.TestCase):
             "<p>http://example.com // text</p>",
             "<script data-type=\"x\">/* data-type is no type */</script>",
             "<script>const half = {{ total // 2 }}; const s = '{% url \"a\" %}';</script>",
+            "<!-- TODO(#1) restore the <script> tag -->",
+            "<p>see http://example.com it's</p>",
+            "<script>",
+            "  // last script",
+            "</script>",
         ])
         self.assertEqual(check_comments.disallowed_comments("t/a.html", text),
                          [(1, "page prose"), (3, "script prose"), (9, "module prose"), (11, "style prose"),
-                          (13, "django note"), (15, "data-type is no type")])
+                          (13, "django note"), (15, "data-type is no type"), (20, "last script")])
 
     def test_astro_expressions(self):
         text = "\n".join([
@@ -420,7 +425,8 @@ class LanguageTest(unittest.TestCase):
                 ("scripts/tool", "#!/bin/bash\necho 1\n", "sh"), ("scripts/tool", "#!/usr/bin/env python3\n", "python"),
                 ("scripts/tool", "#!/usr/bin/env perl\n", "perl"), ("scripts/tool", "#!/usr/bin/env node\n", "js"),
                 ("scripts/tool", "no shebang", None), ("a.yml", "", "yaml"), ("a.yaml", "", "yaml"),
-                ("a.css", "", "css"), ("a.php", "", "php"), ("a.pl", "", "perl"), ("a.pm", "", "perl"),
+                ("a.css", "", "css"), ("a.scss", "", "scss"), ("a.sass", "", "scss"), ("a.less", "", "scss"),
+                ("a.php", "", "php"), ("a.pl", "", "perl"), ("a.pm", "", "perl"),
                 ("a.bash", "", "sh"), ("a.toml", "", None), ("public/.htaccess", "", "apache"),
                 (".htaccess", "", "apache"), ("a.htaccess.bak", "", None)):
             with self.subTest(path=path, text=text):
@@ -448,6 +454,30 @@ class LanguageTest(unittest.TestCase):
         text = "/* css prose */\nbody { color: #fff; }\na::before { content: '/* not */'; }\n/* stylelint-disable */\n"
         self.assertEqual(lines("web/a.css", text), [1])
         self.assertEqual(lines("web/a.css", "/*\n * multi\n */\n/*! keep */\n"), [1])
+
+    def test_scss_less_and_sass(self):
+        text = "\n".join([
+            "// scss prose",
+            "$x: 1; // inline prose",
+            "a { background: url(http://example.com/a.png); }",
+            "b { background: url( //cdn.example.com/b.png ); }",
+            "c { content: '// not a comment'; }",
+            "d { background: url('http://x/y') } // after a quoted url",
+            "/* block prose */",
+            "// stylelint-disable-next-line color-no-hex",
+            "// WHY: Safari ignores gap on flex.",
+            "// Continuation stays allowed.",
+            "e { width: calc(100% / 2); }",
+            "/*! keep */",
+            "// noqa",
+        ])
+        for path in ("web/a.scss", "web/a.less"):
+            with self.subTest(path=path):
+                self.assertEqual(lines(path, text), [1, 2, 6, 7, 13])
+        self.assertEqual(lines("web/a.css", "a { b: url(http://x//y); } // css has no line comments\n"), [])
+        sass = "a\n  /* sass block\n    continues\nb\n  color: red\n// sass line\n"
+        self.assertEqual(check_comments.disallowed_comments("web/a.sass", sass),
+                         [(2, "sass block continues"), (6, "sass line")])
 
     def test_unsupported_files_are_skipped(self):
         for path in ("README.md", "a.txt", "a.json", "docs/Dockerfile.md"):
