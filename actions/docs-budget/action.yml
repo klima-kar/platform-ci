@@ -1,9 +1,3 @@
-# Docs budget (docs_check.py): every .md <= 15 000 B (oversized files frozen in .docs-baseline.json may only shrink)
-# and no new ephemeral docs (SPEC.md, PLAN.md, *_REPORT.md, deploy/*.md, ...) - plans, reports and status belong in
-# GitHub Issues, deployment details in klima-kar/infra. "Who touches, fixes": sizes count for files the PR changes,
-# names for files it adds; the rest are notices. Config: .github/docs-budget.json (README.md).
-# Caller: actions/checkout with fetch-depth: 0, then
-#   - uses: klima-kar/platform-ci/actions/docs-budget@<sha>
 name: docs-budget
 description: Markdown budget - size cap with a baseline ratchet, no ephemeral docs
 inputs:

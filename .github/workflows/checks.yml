@@ -1,11 +1,3 @@
-# Checks of platform-ci itself (infra#228, infra#681): unit and sensitivity tests of the actions' scripts, the agents,
-# gate files, comments and docs budget checkers (base-branch copies), actionlint (workflows), zizmor (workflows and
-# composite actions) and guards.yml end to end.
-# New gates start in observe mode (LINT_MODE: observe): findings are annotations and a job summary line, the job
-# passes. Switch to enforce in a PR after the observation period. The unit tests block from the start.
-# Security: `pull_request` (not _target) - PR code runs with a read-only token and no secrets; the token is not kept in
-# .git (persist-credentials: false). Tools are pinned by version and verified by SHA256 before running.
-# Runner: repository variable CI_RUNS_ON (JSON); without it ubuntu-latest. The runner needs python3, git, curl, tar.
 name: checks
 on:
   pull_request:
@@ -21,7 +13,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 10
     env:
-      LINT_MODE: observe
+      LINT_MODE: enforce
       ACTIONLINT_VERSION: 1.7.12
       ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
       ZIZMOR_VERSION: 1.31.1
@@ -29,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # merge-base with the PR base (agents, gate-files)
+          fetch-depth: 0
           persist-credentials: false
       - name: unit and sensitivity tests (tests/)
         run: python3 -m unittest discover -s tests -v
@@ -55,12 +47,12 @@ jobs:
             if [ -n "$base" ] && git cat-file -e "$base:$f" 2>/dev/null; then git show "$base:$f" > "$out"; else cp "$f" "$out"; fi
           done
           python3 "$RUNNER_TEMP/agents_check.py" --self-test
-          python3 "$RUNNER_TEMP/agents_check.py" . ${base:+--base "$base"} --mode observe --github
+          python3 "$RUNNER_TEMP/agents_check.py" . ${base:+--base "$base"} --mode "$LINT_MODE" --github
           if [ -n "$base" ]; then python3 "$RUNNER_TEMP/gate_files.py" . --base "$base" --github; fi
           python3 "$RUNNER_TEMP/check_comments.py" --self-test
-          python3 "$RUNNER_TEMP/check_comments.py" . ${base:+--base "$base"} --mode auto --github
+          python3 "$RUNNER_TEMP/check_comments.py" . ${base:+--base "$base"} --mode "$LINT_MODE" --github
           python3 "$RUNNER_TEMP/docs_check.py" --self-test
-          python3 "$RUNNER_TEMP/docs_check.py" . ${base:+--base "$base"} --mode observe --github
+          python3 "$RUNNER_TEMP/docs_check.py" . ${base:+--base "$base"} --mode "$LINT_MODE" --github
       - name: actionlint (.github/workflows)
         if: ${{ !cancelled() }}
         run: |
@@ -82,7 +74,8 @@ jobs:
       - name: zizmor (workflows and actions)
         if: ${{ !cancelled() }}
         env:
-          GH_TOKEN: ${{ github.token }} # online audits (impostor commits, known vulnerable actions); read-only token
+          # WHY: zizmor's online audits (impostor commits, known vulnerable actions) call the GitHub API.
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tool_dir="$RUNNER_TEMP/zizmor"; mkdir -p "$tool_dir"
@@ -98,7 +91,6 @@ jobs:
             echo "- :warning: zizmor: findings (observe mode, job passes) - see the annotations" >> "$GITHUB_STEP_SUMMARY"
           fi
   guards:
-    # guards.yml end to end on this repository (uses: $/... resolves to this commit, i.e. the PR's own copies)
     uses: $/.github/workflows/guards.yml
     with:
       runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-latest"' }}
