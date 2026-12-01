@@ -44,14 +44,13 @@ jobs:
           FILTERS: ${{ inputs.filters }}
         run: |
           set -euo pipefail
-          set -f # patterns are split by the shell - never expand them against the work tree
-          # path_matches PATH PATTERN... - true when PATH matches any pattern (rules in the header).
+          set -f # WHY: patterns are word-split unquoted - they must not glob against the work tree
           # shellcheck disable=SC2053 # the unquoted right-hand side is the glob match
           path_matches() {
             local path=$1 pattern; shift
             for pattern in "$@"; do
               if [[ $pattern == */ ]]; then [[ $path == "$pattern"* ]] && return 0
-              else [[ $path == $pattern ]] && return 0; fi # unquoted: glob match
+              else [[ $path == $pattern ]] && return 0; fi
             done
             return 1
           }
@@ -68,8 +67,6 @@ jobs:
 
           all=true; files=()
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            # fail open to "everything": a diff that cannot be read, is empty or too big for a job output never
-            # skips work
             if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -ne 3 ]; then
               echo "::warning::changes: HEAD is not a PR merge commit - treating everything as changed"
             elif ! git diff --name-only -z --no-renames HEAD^1...HEAD > "$RUNNER_TEMP/changed-files"; then
@@ -77,7 +74,7 @@ jobs:
             else
               mapfile -d '' files < "$RUNNER_TEMP/changed-files"
               if [ "${#files[@]}" -eq 0 ]; then echo "::warning::changes: empty diff - treating everything as changed"
-              elif [ "${#files[@]}" -gt 3000 ]; then
+              elif [ "${#files[@]}" -gt 3000 ]; then # WHY: a longer list may not fit a job output - fail open
                 echo "::warning::changes: ${#files[@]} changed files (over 3000) - treating everything as changed"; files=()
               else all=false; fi
             fi
