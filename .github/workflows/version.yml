@@ -61,7 +61,7 @@ jobs:
           # WHY: ci-runner instances share ~/.docker/config.json - GHCR credentials stay in a per-job DOCKER_CONFIG.
           export DOCKER_CONFIG="$RUNNER_TEMP/docker-version"
           trap 'rm -f "$err"; rm -rf "$DOCKER_CONFIG"' EXIT
-          fail() { echo "::error title=version::$*" >&2; exit 1; } # stderr: also from inside $(...)
+          fail() { echo "::error title=version::$*" >&2; exit 1; } # WHY: stderr, so the annotation survives a call inside $(...)
           why() { local s; s=$(grep -o 'HTTP [0-9][0-9][0-9]' "$err" | head -n1 || true); printf '%s' "${s:-$(head -n1 "$err")}"; }
           repo=$GITHUB_REPOSITORY sha=$GITHUB_SHA
 
@@ -76,7 +76,6 @@ jobs:
           done
           [ "${#refs[@]}" -gt 0 ] || fail "no images (build.yml outputs image@digest)"
 
-          # read_version COMMIT - the version in VERSION_FILE at COMMIT; empty when the file or the match is missing
           read_version() {
             local text
             if ! text=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$repo/contents/$VERSION_FILE?ref=$1" 2>"$err"); then
@@ -87,7 +86,6 @@ jobs:
           m = re.search(os.environ["PATTERN"], sys.stdin.read(), re.M)
           print(m.group(1) if m and m.group(1) else "")'
           }
-          # tag_commit TAG - the commit the tag points at (annotated tags dereferenced); empty when there is no such tag
           tag_commit() {
             local obj type target
             if ! obj=$(gh api "repos/$repo/git/ref/tags/$1" --jq '.object.type + " " + .object.sha' 2>"$err"); then
@@ -138,11 +136,11 @@ jobs:
               docker buildx imagetools create -t "${ref%@*}:$version" "$ref"
               echo "${ref%@*}:$version = $ref"
             done
-            # annotated tag through the API (tag object, then the ref); a concurrent run may have created it meanwhile
             object=$(gh api -X POST "repos/$repo/git/tags" -f tag="$tag" -f message="Release $version" -f object="$sha" \
                        -f type=commit --jq .sha 2>"$err") || fail "tag object $tag: $(why)"
             if ! gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$object" >/dev/null 2>"$err"; then
               reason=$(why)
+              # WHY: a concurrent run may have created the same tag meanwhile - only a tag on another commit fails.
               [ "$(tag_commit "$tag")" = "$sha" ] || fail "tag $tag: $reason"
             fi
             released=true

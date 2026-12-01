@@ -25,7 +25,6 @@ runs:
         PR_HEAD: ${{ github.event.pull_request.head.sha }}
       run: |
         if [ -z "$BASE" ] && [ -n "$PR_BASE" ]; then
-          # HEAD^1 only on GitHub's merge checkout (second parent = PR head), else the PR base SHA
           if [ "$(git rev-parse -q --verify 'HEAD^2' || true)" = "$PR_HEAD" ]; then BASE='HEAD^1'; else BASE=$PR_BASE; fi
         fi
         python3 "$GITHUB_ACTION_PATH/check_comments.py" . ${BASE:+--base "$BASE"} --mode "$MODE" --github

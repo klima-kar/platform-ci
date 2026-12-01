@@ -91,7 +91,6 @@ jobs:
                  | jq -e --arg sha "$GITHUB_SHA" --arg b "$DEFAULT" 'any(.[]; .merged_at != null and .merge_commit_sha == $sha and .base.ref == $b)' >/dev/null; then
             trusted=true why="PR merge into $DEFAULT ($GITHUB_ACTOR)"
           else why="push by $GITHUB_ACTOR without a PR merge"; fi
-          # RUNNER_ENVIRONMENT of this job = the kind of the `runs-on` runner; unknown counts as self-hosted (gated)
           hosted=false; [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && hosted=true
           runs_on=$RUNS_ON buildkit=""
           if [ "$PUSH" != true ]; then
@@ -262,7 +261,7 @@ jobs:
               deleted=$((deleted + 1)); echo "deleted $name (${tags:-untagged})"
             else
               echo "::warning title=GHCR prune::delete $name: $(why)"
-              case "$(why)" in "HTTP 401" | "HTTP 403") break ;; esac # no rights - the rest would fail the same way
+              case "$(why)" in "HTTP 401" | "HTTP 403") break ;; esac
             fi
           done <<< "$plan"
           echo "::notice title=GHCR prune::$owner/$pkg: deleted $deleted version(s), kept the newest $KEEP tagged and the current digest"
