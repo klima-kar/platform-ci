@@ -91,7 +91,7 @@ jobs:
 
   build:
     needs: route
-    if: ${{ !cancelled() && (needs.route.result == 'success' || needs.route.result == 'skipped') }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.route.result == 'success' || needs.route.result == 'skipped') }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 45
     permissions:
