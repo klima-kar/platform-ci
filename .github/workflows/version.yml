@@ -11,7 +11,9 @@ on:
         type: string
         required: true
       images:
-        description: images just built, <image>@sha256:<hex>, separated by spaces or new lines
+        description: >-
+          images just built, <image>@sha256:<hex>, separated by spaces or new lines; <image>@ (build.yml skipped it by
+          paths) for every image = nothing to release
         type: string
         required: true
       trusted:
@@ -37,6 +39,7 @@ permissions:
   packages: write
 jobs:
   version:
+    if: github.event_name == 'push'
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 10
     outputs:
@@ -58,7 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           err=$(mktemp)
-          # WHY: ci-runner instances share ~/.docker/config.json - GHCR credentials stay in a per-job DOCKER_CONFIG.
+          # WHY: self-hosted runners may share ~/.docker/config.json - GHCR credentials stay in a per-job DOCKER_CONFIG.
           export DOCKER_CONFIG="$RUNNER_TEMP/docker-version"
           trap 'rm -f "$err"; rm -rf "$DOCKER_CONFIG"' EXIT
           fail() { echo "::error title=version::$*" >&2; exit 1; } # WHY: stderr, so the annotation survives a call inside $(...)
@@ -69,11 +72,18 @@ jobs:
             fail "invalid version-file: '$VERSION_FILE'"
           python3 -c 'import os, re, sys; sys.exit(re.compile(os.environ["PATTERN"]).groups != 1)' 2>"$err" ||
             fail "version-pattern needs exactly one group: '$PATTERN'"
-          refs=()
+          refs=() unpublished=()
           for ref in $IMAGES; do
+            if [[ "$ref" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+@$ ]]; then unpublished+=("${ref%@}"); continue; fi
             [[ "$ref" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || fail "invalid image '$ref' (expected ghcr.io/<owner>/<name>@sha256:<hex>)"
             refs+=("$ref")
           done
+          if [ "${#unpublished[@]}" -gt 0 ]; then
+            [ "${#refs[@]}" -eq 0 ] || fail "${unpublished[*]} not published in this run (build.yml paths) - a release needs every image"
+            echo "::notice title=version::no image published in this run (build.yml paths) - nothing to release"
+            echo "released=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           [ "${#refs[@]}" -gt 0 ] || fail "no images (build.yml outputs image@digest)"
 
           read_version() {

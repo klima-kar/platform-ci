@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of actions/agents/agents_check.py on synthetic repositories in a temporary directory (no network).
+"""Tests of actions/guards/agents_check.py on synthetic repositories in a temporary directory (no network).
 
 Layout cases mirror devbox/platform/test-agents-check.sh in infra (the checker is a port of agents-check).
 Run: python3 -m unittest discover -s tests
@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-CHECKER = Path(__file__).resolve().parent.parent / "actions" / "agents" / "agents_check.py"
+CHECKER = Path(__file__).resolve().parent.parent / "actions" / "guards" / "agents_check.py"
 ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}

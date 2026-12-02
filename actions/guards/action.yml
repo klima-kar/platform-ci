@@ -1,0 +1,37 @@
+name: guards
+description: Agent files, gate files, comment policy and docs budget on the files a pull request changes
+inputs:
+  agents-mode:
+    description: enforce (default), observe or off
+    default: enforce
+  comments-mode:
+    description: enforce (default), observe, auto (observe when the repository has a comment baseline or policy) or off
+    default: enforce
+  docs-mode:
+    description: enforce (default), observe or off
+    default: enforce
+runs:
+  using: composite
+  steps:
+    - id: guards
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        AGENTS_MODE: ${{ inputs.agents-mode }}
+        COMMENTS_MODE: ${{ inputs.comments-mode }}
+        DOCS_MODE: ${{ inputs.docs-mode }}
+      run: |
+        set -euo pipefail
+        if [ "$EVENT" != pull_request ] || [ -z "$PR_BASE" ]; then
+          echo "::notice title=guards::skipped on $EVENT - guards grade only the files a pull request changes"
+          exit 0
+        fi
+        if [ "$(git rev-parse -q --verify 'HEAD^2' || true)" = "$PR_HEAD" ]; then base='HEAD^1'; else base=$PR_BASE; fi
+        if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+          echo "::error title=guards::base $base is not in the checkout - use GitHub's PR merge checkout with fetch-depth: 2 (or 0 for another ref)"
+          exit 1
+        fi
+        "$GITHUB_ACTION_PATH/guards" . --base "$base" --github \
+          --agents-mode "$AGENTS_MODE" --comments-mode "$COMMENTS_MODE" --docs-mode "$DOCS_MODE"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of the `run:` blocks of .github/workflows/build.yml: job `route` (step r), the image name (step name), the
-digest artifact (step artifact) and the GHCR retention (step prune).
+"""Tests of the `run:` blocks of .github/workflows/build.yml: the runner of job `route` (step r), the image name (step
+name), the `paths` decision (step paths), the digest artifact (step artifact) and the GHCR retention (step prune).
 
 The real step scripts are extracted from the workflow and run like the runner does (bash -e) against a fake `gh` on
 PATH that answers from a route table and records every call - no network, no GitHub token.
@@ -285,98 +285,151 @@ class PruneTest(unittest.TestCase):
         self.assertIn("not a ghcr.io image", result.stdout)
 
 
-class RouteTest(unittest.TestCase):
-    MERGED = [{"merged_at": "2026-11-26T10:00:00Z", "merge_commit_sha": SHA, "base": {"ref": "main"}}]
+class RunnerTest(unittest.TestCase):
+    """Job route, step r: trusted pushes keep the runner, untrusted ones on a self-hosted runner go to ubuntu-latest."""
 
-    def route(self, *, environment: str = "self-hosted", buildkit: str = "", actor: str = "karpiq24",
-              triggering: str | None = None, ref: str = "refs/heads/main", event: str = "push",
-              pulls: list | None = None, runs_on: str = '["self-hosted","ci-runner"]',
-              push: str = "true") -> tuple[dict, str, list[str]]:
+    SELF_HOSTED = '["self-hosted","ci-runner"]'
+
+    def runner(self, trusted: str, environment: str = "self-hosted",
+               runs_on: str = SELF_HOSTED) -> tuple[dict, str]:
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)
-            routes = {f"GET repos/klima-kar/app/commits/{SHA}/pulls": {"body": pulls or []}}
-            result, gh = run_step("r", tmp, routes, {
-                "GH_TOKEN": "fake", "RUNS_ON": runs_on, "BUILDKIT": buildkit, "PUSH": push, "DEFAULT": "main",
-                "OWNER": "karpiq24", "RUNNER_ENVIRONMENT": environment, "GITHUB_REF": ref, "GITHUB_ACTOR": actor,
-                "TRIGGERING": triggering or actor, "GITHUB_EVENT_NAME": event})
+            result, gh = run_step("r", tmp, {}, {"RUNS_ON": runs_on, "TRUSTED": trusted, "WHY": "because",
+                                                 "RUNNER_ENVIRONMENT": environment})
             self.assertEqual(result.returncode, 0, result.stderr)
-            return outputs(tmp), result.stdout, gh.calls()
+            self.assertEqual(gh.calls(), [])
+            return outputs(tmp), result.stdout
 
-    LOCAL = {"runs-on": '["self-hosted","ci-runner"]', "buildkit": "", "mode": "local", "trusted": "true"}
-    FALLBACK = {"runs-on": '"ubuntu-latest"', "buildkit": "", "mode": "hosted", "trusted": "false"}
+    def test_trusted_push_keeps_the_self_hosted_runner(self):
+        out, log = self.runner("true")
+        self.assertEqual(out, {"runs-on": self.SELF_HOSTED})
+        self.assertIn("::notice::build: ", log)
 
-    def test_owner_push_on_self_hosted_without_buildkit_builds_locally(self):
-        out, log, _ = self.route()
-        self.assertEqual(out, self.LOCAL)
-        self.assertIn("::notice::", log)
+    def test_untrusted_push_on_self_hosted_goes_to_ubuntu_latest(self):
+        for environment in ("self-hosted", ""):
+            with self.subTest(environment=environment):
+                out, log = self.runner("false", environment)
+                self.assertEqual(out, {"runs-on": '"ubuntu-latest"'})
+                self.assertIn("::warning::build on ubuntu-latest: because", log)
 
-    def test_owner_push_with_buildkit_builds_remotely(self):
-        out, _, _ = self.route(buildkit="tcp://buildkitd:1234")
-        self.assertEqual(out, {**self.LOCAL, "mode": "remote", "buildkit": "tcp://buildkitd:1234"})
+    def test_github_hosted_runner_needs_no_gate(self):
+        out, _ = self.runner("false", "github-hosted", '"ubuntu-24.04"')
+        self.assertEqual(out, {"runs-on": '"ubuntu-24.04"'})
 
-    def test_merged_pr_by_bot_builds_locally(self):
-        out, _, calls = self.route(actor="devbox-bot[bot]", pulls=self.MERGED)
-        self.assertEqual(out, self.LOCAL)
-        self.assertEqual(calls, [f"GET repos/klima-kar/app/commits/{SHA}/pulls"])
 
-    def test_direct_bot_push_falls_back_to_ubuntu_latest(self):
-        unmerged = [{"merged_at": None, "merge_commit_sha": SHA, "base": {"ref": "main"}}]
-        other_base = [{"merged_at": "2026-11-26T10:00:00Z", "merge_commit_sha": SHA, "base": {"ref": "dev"}}]
-        for pulls in ([], unmerged, other_base):
-            with self.subTest(pulls=pulls):
-                out, log, _ = self.route(actor="devbox-bot[bot]", pulls=pulls)
-                self.assertEqual(out, self.FALLBACK)
-                self.assertIn("::warning::build on ubuntu-latest: push by devbox-bot[bot] without a PR merge", log)
+class PathsTest(unittest.TestCase):
+    """Step paths: whether this call builds the image - PR files and pushed ranges against the `paths` patterns."""
 
-    def test_other_ref_falls_back_even_for_the_owner(self):
-        out, _, calls = self.route(ref="refs/heads/feature", buildkit="tcp://buildkitd:1234")
-        self.assertEqual(out, self.FALLBACK)
-        self.assertEqual(calls, [])
+    BEFORE = "b" * 40
+    PR_FILES = "GET repos/klima-kar/app/pulls/7/files?per_page=100"
+    COMPARE = f"GET repos/klima-kar/app/compare/{'b' * 40}...{SHA}"
 
-    def test_unknown_runner_environment_is_gated_like_self_hosted(self):
-        out, _, _ = self.route(environment="", actor="devbox-bot[bot]")
-        self.assertEqual(out, self.FALLBACK)
+    @staticmethod
+    def pr_files(*names: str, renamed: dict | None = None) -> list[dict]:
+        files = [{"filename": n} for n in names]
+        files += [{"filename": new, "previous_filename": old} for old, new in (renamed or {}).items()]
+        return files
 
-    def test_github_hosted_runner_needs_no_gate_but_reports_trust(self):
-        out, _, calls = self.route(environment="github-hosted", actor="devbox-bot[bot]", runs_on='"ubuntu-24.04"',
-                                   ref="refs/heads/feature")
-        self.assertEqual(out, {"runs-on": '"ubuntu-24.04"', "buildkit": "", "mode": "hosted", "trusted": "false"})
-        self.assertEqual(calls, [])
-        out, _, _ = self.route(environment="github-hosted", runs_on='"ubuntu-24.04"')
-        self.assertEqual(out["trusted"], "true")
-        out, _, _ = self.route(environment="github-hosted", actor="devbox-bot[bot]", pulls=self.MERGED)
-        self.assertEqual(out["trusted"], "true")
+    def paths(self, patterns: str, event: str = "pull_request", routes: dict | None = None, every_push: str = "true",
+              before: str = BEFORE) -> tuple[str, str, list[str], Path]:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (tmp / "docs").mkdir()
+        (tmp / "docs" / "zz.md").write_text("x\n", encoding="utf-8")
+        result, gh = run_step("paths", tmp, routes or {}, {
+            "GH_TOKEN": "fake", "PATHS": patterns, "EVERY_PUSH": every_push, "PR": "7" if event == "pull_request" else "",
+            "BEFORE": before, "GITHUB_EVENT_NAME": event})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return outputs(tmp)["build"], result.stdout, gh.calls(), tmp
 
-    def test_rerun_by_someone_else_is_not_trusted(self):
-        for actor, pulls in (("karpiq24", []), ("devbox-bot[bot]", self.MERGED)):
-            with self.subTest(actor=actor):
-                out, log, calls = self.route(actor=actor, triggering="intruder", pulls=pulls)
-                self.assertEqual(out, self.FALLBACK)
-                self.assertIn(f"re-run by intruder of a run by {actor}", log)
-                self.assertEqual(calls, [])
+    def pr(self, patterns: str, pages: list[list[dict]]) -> tuple[str, str, list[str], Path]:
+        return self.paths(patterns, routes={self.PR_FILES: {"pages": pages}})
 
-    def test_rerun_by_the_original_actor_or_the_owner_is_trusted(self):
-        out, _, _ = self.route(actor="devbox-bot[bot]", triggering="devbox-bot[bot]", pulls=self.MERGED)
-        self.assertEqual(out, self.LOCAL)
-        out, _, _ = self.route(actor="devbox-bot[bot]", triggering="karpiq24", pulls=self.MERGED)
-        self.assertEqual(out, self.LOCAL)
-        out, _, _ = self.route(actor="devbox-bot[bot]", triggering="karpiq24")
-        self.assertEqual(out, self.FALLBACK)
+    def test_pr_touching_no_pattern_skips_the_build(self):
+        build, log, calls, tmp = self.pr("Dockerfile src/ *.toml", [self.pr_files("README.md", "docs/a.md")])
+        self.assertEqual(build, "false")
+        self.assertEqual(calls, [self.PR_FILES])
+        self.assertIn("::notice title=build::skipped - none of 2 changed paths matches Dockerfile src/ *.toml", log)
+        self.assertIn("### build: skipped", (tmp / "summary").read_text(encoding="utf-8"))
 
-    def test_owner_workflow_dispatch_on_the_default_branch_is_trusted(self):
-        out, _, calls = self.route(event="workflow_dispatch")
-        self.assertEqual(out, self.LOCAL)
-        self.assertEqual(calls, [])
+    def test_pr_touching_a_pattern_builds(self):
+        cases = {"file": (["Dockerfile"], "Dockerfile"), "directory": (["src/deep/app.py"], "src/"),
+                 "* crosses /": (["web/deep/site.css"], "*.css"), "glob in a directory": (["docker/Dockerfile"], "docker/Docker*")}
+        for name, (files, patterns) in cases.items():
+            with self.subTest(name):
+                build, log, _, _ = self.pr(patterns, [self.pr_files("README.md", *files)])
+                self.assertEqual(build, "true", log)
+                self.assertIn(f"build: true ({files[0]} matches paths)", log)
 
-    def test_build_only_runs_where_asked_without_buildkit(self):
-        out, log, calls = self.route(push="false", ref="refs/pull/7/merge", event="pull_request",
-                                     actor="devbox-bot[bot]", buildkit="tcp://buildkitd:1234")
-        self.assertEqual(out, {**self.LOCAL, "trusted": "false"})
-        self.assertIn("build only (push: false)", log)
-        self.assertEqual(calls, [])
-        out, _, _ = self.route(push="false", environment="github-hosted", runs_on='"ubuntu-latest"',
-                               ref="refs/pull/7/merge", event="pull_request")
-        self.assertEqual(out, {**self.FALLBACK})
+    def test_directory_pattern_is_a_prefix_not_a_name(self):
+        build, _, _, _ = self.pr("src/", [self.pr_files("lib/src/app.py", "srcx/a.py")])
+        self.assertEqual(build, "false")
+
+    def test_patterns_on_several_lines_and_no_glob_against_the_tree(self):
+        build, _, _, _ = self.pr("README.md\n  docs/*.md", [self.pr_files("docs/new.md")])
+        self.assertEqual(build, "true")
+        build, log, _, _ = self.pr("src/\nDockerfile", [self.pr_files("README.md")])
+        self.assertEqual(build, "false")
+        self.assertIn("::notice title=build::skipped - none of 1 changed paths matches src/ Dockerfile\n", log)
+        build, _, _, _ = self.pr("docs/*.md", [self.pr_files("docs/other.txt")])
+        self.assertEqual(build, "false")
+
+    def test_rename_counts_the_old_path(self):
+        build, _, _, _ = self.pr("src/", [self.pr_files(renamed={"src/app.py": "lib/app.py"})])
+        self.assertEqual(build, "true")
+
+    def test_paginated_pr_files(self):
+        build, _, _, _ = self.pr("src/", [self.pr_files("README.md"), self.pr_files("src/app.py")])
+        self.assertEqual(build, "true")
+
+    def test_pr_fails_open(self):
+        build, log, _, _ = self.paths("src/", routes={self.PR_FILES: {"status": 403}})
+        self.assertEqual(build, "true")
+        self.assertIn("PR files unavailable", log)
+        build, log, _, _ = self.pr("src/", [self.pr_files(*[f"docs/{i}.md" for i in range(3000)])])
+        self.assertEqual(build, "true")
+        self.assertIn("3000 paths, the list may be truncated", log)
+        build, log, _, _ = self.pr("src/", [[]])
+        self.assertEqual(build, "true")
+        self.assertIn("no changed files", log)
+
+    def test_no_paths_always_builds_without_api_calls(self):
+        for event in ("pull_request", "push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                build, _, calls, _ = self.paths("", event=event, every_push="false")
+                self.assertEqual((build, calls), ("true", []))
+
+    def test_push_builds_every_time_by_default(self):
+        build, log, calls, _ = self.paths("src/", event="push")
+        self.assertEqual((build, calls), ("true", []))
+        self.assertIn("every push builds", log)
+        build, _, calls, _ = self.paths("src/", event="workflow_dispatch", every_push="false")
+        self.assertEqual((build, calls), ("true", []))
+
+    def compare(self, status: str, files: list[dict]) -> dict:
+        return {self.COMPARE: {"body": {"status": status, "files": files}}}
+
+    def test_push_with_every_push_false_applies_paths_to_the_range(self):
+        build, _, calls, _ = self.paths("src/", event="push", every_push="false",
+                                        routes=self.compare("ahead", self.pr_files("README.md")))
+        self.assertEqual((build, calls), ("false", [self.COMPARE]))
+        build, _, _, _ = self.paths("src/", event="push", every_push="false",
+                                    routes=self.compare("ahead", self.pr_files("README.md", "src/a.py")))
+        self.assertEqual(build, "true")
+
+    def test_push_with_every_push_false_fails_open(self):
+        cases = {
+            "new branch": ({}, "0" * 40, "no previous commit"),
+            "no before": ({}, "", "no previous commit"),
+            "failed comparison": ({self.COMPARE: {"status": 404}}, self.BEFORE, "comparison failed"),
+            "force push": (self.compare("diverged", self.pr_files("README.md")), self.BEFORE, "not a fast-forward"),
+            "truncated": (self.compare("ahead", self.pr_files(*[f"d/{i}" for i in range(300)])), self.BEFORE,
+                          "300 paths, the list may be truncated"),
+        }
+        for name, (routes, before, why) in cases.items():
+            with self.subTest(name):
+                build, log, _, _ = self.paths("src/", event="push", every_push="false", routes=routes, before=before)
+                self.assertEqual(build, "true", log)
+                self.assertIn(why, log)
 
 
 class RerunTest(unittest.TestCase):
@@ -400,8 +453,8 @@ class RerunTest(unittest.TestCase):
         self.assertIn("job re-run by devbox-bot[bot] of a run by karpiq24", result.stdout)
         lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
         at = {marker: next(n for n, line in enumerate(lines) if marker in line)
-              for marker in ("- id: rerun", "docker/login-action@", "- id: remote", "- id: push")}
-        self.assertLess(at["- id: rerun"], min(at["docker/login-action@"], at["- id: remote"], at["- id: push"]))
+              for marker in ("- id: rerun", "docker/login-action@", "- id: push")}
+        self.assertLess(at["- id: rerun"], min(at["docker/login-action@"], at["- id: push"]))
 
 
 class NameTest(unittest.TestCase):
@@ -449,6 +502,7 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(out["name"], f"image-digest-klimakar-kb-harvest-sha256-{7:064x}")
         self.assertRegex(out["name"], r"^image-digest-[a-z0-9._-]+-sha256-[0-9a-f]{64}$")
         self.assertNotRegex(out["name"], r"^image-digest-sha256-[0-9a-f]{64}$")
+        self.assertEqual(out["digest"], digest(7))
         self.assertEqual(Path(out["path"]).read_text(encoding="utf-8"),
                          f"ghcr.io/klima-kar/klimakar-kb-harvest@{digest(7)}\n")
         self.assertIn(f"ghcr.io/klima-kar/klimakar-kb-harvest@{digest(7)}", (tmp / "summary").read_text(encoding="utf-8"))
@@ -471,18 +525,44 @@ class WorkflowShapeTest(unittest.TestCase):
     text = WORKFLOW.read_text(encoding="utf-8")
 
     def test_inputs_and_outputs(self):
-        for key in ("context:", "dockerfile:", "target:", "image:", "push:", "cache-scope:", "runs-on:", "buildkit:",
-                    "prune-keep:", "trusted:", "digest:"):
+        for key in ("context:", "dockerfile:", "target:", "image:", "paths:", "every-push:", "cache-scope:",
+                    "runs-on:", "prune-keep:", "trusted:", "digest:"):
             self.assertIn(f"\n      {key}", self.text)
-        self.assertIn("value: ${{ jobs.route.outputs.trusted }}", self.text)
-        self.assertIn("value: ${{ jobs.route.outputs.runs-on }}", self.text)
+        for gone in ("push:", "buildkit:"):
+            self.assertNotIn(f"\n      {gone}", self.text)
+        self.assertIn("value: ${{ jobs.route.outputs.trusted || 'false' }}", self.text)
+        self.assertIn("value: ${{ jobs.build.outputs.runs-on }}", self.text)
 
-    def test_publishing_steps_only_with_push(self):
+    def test_runner_defaults_to_the_callers_variable(self):
+        default = "inputs.runs-on || vars.CI_RUNS_ON || '\"ubuntu-latest\"'"
+        self.assertEqual(self.text.count(default), 4)
+        self.assertIn(f"runs-on: ${{{{ fromJSON({default}) }}}}", self.text)
+        self.assertIn(f"runs-on: ${{{{ fromJSON(needs.route.outputs.runs-on || {default}) }}}}", self.text)
+
+    def test_route_only_on_a_push_to_the_default_branch(self):
+        on_default = "github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+        self.assertIn(f"  route:\n    if: {on_default}\n", self.text)
+        self.assertIn(f"      PUBLISH: ${{{{ {on_default} }}}}\n", self.text)
+        self.assertIn("    if: ${{ !cancelled() && (needs.route.result == 'success' || needs.route.result == 'skipped') }}",
+                      self.text)
+        self.assertIn("uses: $/actions/route", self.text)
+
+    def test_publishing_steps_only_on_publish(self):
         lines = self.text.splitlines()
         for marker in ("docker/login-action@", "actions/upload-artifact@", "- id: artifact", "- id: prune"):
             i = next(n for n, line in enumerate(lines) if marker in line)
             window = "\n".join(lines[i - 1:i + 4])
-            self.assertIn("inputs.push", window, marker)
+            self.assertIn("steps.paths.outputs.build == 'true' && env.PUBLISH == 'true'", window, marker)
+        self.assertIn("push: ${{ env.PUBLISH == 'true' }}", self.text)
+        self.assertIn("digest: ${{ steps.artifact.outputs.digest }}", self.text)
+
+    def test_skipped_build_runs_no_build_step(self):
+        lines = self.text.splitlines()
+        start = next(n for n, line in enumerate(lines) if line.strip() == "- id: paths")
+        for n, line in enumerate(lines[start + 1:], start + 1):
+            if line.startswith("      - ") and "id: rerun" not in line and "remove GHCR credentials" not in line:
+                step = "\n".join(lines[n:n + 3])
+                self.assertIn("steps.paths.outputs.build == 'true'", step, step)
 
     def test_actions_pinned_by_sha(self):
         for path in sorted(WORKFLOW.parent.glob("*.yml")):
