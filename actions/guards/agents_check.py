@@ -12,8 +12,8 @@ tree) touches its file; other problems are notices. Without --base everything is
 Modes: observe (default; errors are reported as warnings, exit 0) and enforce (errors fail, exit 1).
 --self-test runs the sensitivity test: synthetic repositories that must trip the check (exit 2 when they do not).
 
-Standalone on purpose (Python 3.9+ stdlib, git): public repositories, which cannot call the private platform-ci, copy
-this file and run the base-branch copy (see README.md in platform-ci). Read only; runs nothing from the repository.
+Standalone on purpose (Python 3.9+ stdlib, git); actions/guards/guards runs it with the other checkers (README.md).
+Read only; runs nothing from the repository.
 Exit: 0 = ok or observe mode, 1 = errors in enforce mode, 2 = usage error or failed self-test.
 """
 from __future__ import annotations
