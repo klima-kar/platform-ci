@@ -1,106 +1,143 @@
 # platform-ci
 
-Wspólne workflowy GitHub Actions platformy dev Klima-Kar (ADR-0001 w repo `infra`, §4.6).
+Wspólne workflowy i akcje GitHub Actions dla projektów Klima-Kar: testy w kontenerach, budowa obrazu do GHCR, wydania z pliku wersji i strażnicy jakości PR.
 
-| Workflow | Kiedy | Uprawnienia | Co |
-|---|---|---|---|
-| `test.yml` | PR i push | `contents: read` | `compose.dev.yml` + usługa testów z `x-platform.test`; wejście `docs-paths` — PR zmieniający tylko te ścieżki kończy się na zielono bez budowy i testów; czasy kroków w podsumowaniu przebiegu |
-| `changes.yml` | PR (push i inne = wszystko) | `contents: read` | zmienione pliki PR i wyjście `sets` (`fromJSON(needs.changes.outputs.sets).<zestaw>`) dla zestawów ścieżek z wejścia `filters` |
-| `build.yml` | push na gałąź domyślną (`push: true`) i PR (`push: false`) | `contents: read`, `packages: write`, `pull-requests: read` (zawsze, też przy `push: false`) | jeden obraz na wywołanie (`image`, `dockerfile`, `target`); push: `ghcr.io/klima-kar/<repo>:sha-<commit>`, artefakt digestu i retencja GHCR; PR: sam build bez poświadczeń. Wyniki: `image`, `digest`, `trusted`, `runs-on` (niżej: *Wydania*) |
-| `version.yml` | po `build` na pushu | `contents: write`, `packages: write` | wydanie z pliku wersji: tag `vX.Y.Z` i `:X.Y.Z` na tym samym digeście (niżej: *Wydania*) |
-| `guards.yml` | PR i push | `contents: read` | kontrole `agents`, komentarzy i budżetu `.md` oraz uwaga o plikach bramki (niżej) |
-| `checks.yml` | PR i push w `platform-ci` | `contents: read` | własne CI: testy skryptów, `agents`, pliki bramki, komentarze, budżet `.md`, `actionlint`, `zizmor` |
+Projekty wołają je z gałęzi `main` (bez przypinania SHA). Zmiana tutaj działa we wszystkich projektach po scaleniu jednego PR; złą zmianę cofa jeden revert. Akcje zewnętrzne są przypięte po SHA. Wymagany runner ≥ 2.336.0 (składnia `$/` dla akcji z tego samego repo i commita).
 
-Repo projektów wywołują je **po SHA** (szablon `devbox/template/platform.yml` w `infra`). Zmiany tutaj: PR, potem podbicie SHA w projektach.
-Akcje zewnętrzne przypięte po SHA. Dostęp: *Settings → Actions → General → Access: Accessible from repositories in the 'klima-kar' organization*.
-Wzorce ścieżek (`filters`, `docs-paths`): oddzielone spacjami; zakończony `/` = katalog z podkatalogami; inne = glob bash dopasowany do całej ścieżki, `*` przechodzi przez `/` (`*.md` = Markdown w całym repo).
-Test lokalny dopasowania (bez CI w tym repo): `bash tests/test-changes.sh`.
-**Retencja GHCR (`build.yml`, wejście `prune-keep`, domyślnie `10`, `0` = wyłączone):** po udanym pushu zostaje N najnowszych wersji z tagiem, właśnie zbudowany digest i każde wydanie (tag `X.Y.Z` z `version.yml`); starsze wersje z tagiem i wersje bez tagu starsze niż 24 h są usuwane. Digesty produkcji są w `infra` (`stacks/<projekt>/.env`), poza zasięgiem kroku — N musi pokryć buildy od ostatniego wdrożenia. Pakiety publiczne są pomijane. Błąd API (np. 403 — repo bez roli *Admin* w *Package settings → Manage Actions access*) to tylko ostrzeżenie: krok nigdy nie psuje budowania.
-Repo zmienia agent infra albo właściciel — **nie** bot devboxa.
+| Element | Kiedy działa | Co robi |
+|---|---|---|
+| [`test.yml`](.github/workflows/test.yml) | PR i push | strażnicy (tylko PR) i testy z `compose.dev.yml` |
+| [`build.yml`](.github/workflows/build.yml) | PR: sam build; push na gałąź domyślną: build i publikacja | jeden obraz na wywołanie |
+| [`version.yml`](.github/workflows/version.yml) | tylko push | wydanie `vX.Y.Z` z pliku wersji |
+| [`actions/guards`](actions/guards) | krok w jobie, tylko PR | cztery kontrole zmienionych plików |
+| [`actions/route`](actions/route) | krok w jobie | czy przebieg może publikować |
 
-## Wydania (`build.yml` + `version.yml`, ADR-0006 w infra)
-
-- **`build.yml`, wejścia:** `image` (domyślnie `ghcr.io/<owner>/<repo>`), `dockerfile`, `context`, `target` (etap Dockerfile, pusty = ostatni), `push` (`true` domyślnie; `false` = sam build na PR zamiast własnego `image-check`: bez logowania do GHCR, wypychania, artefaktu i `prune`), `cache-scope` (cache GHA na `ubuntu-latest`, domyślnie z nazwy obrazu — dwa obrazy z repo nie nadpisują sobie cache; dawny wspólny zakres `buildkit` znika, więc pierwszy build po podbiciu SHA idzie bez cache), `runs-on`, `buildkit` (nieużywany od infra#675), `prune-keep`.
-- **`build.yml`, wyniki:** `image`, `digest` (pusty przy `push: false`), `trusted` (`'true'` tylko dla pushu/przebiegu właściciela albo scalenia PR na gałęzi domyślnej; ponowne uruchomienie przez kogoś innego niż właściciel lub pierwotny autor — `github.triggering_actor` — nie jest zaufane; przy „Re-run failed jobs” `build` i `version` sprawdzają to ponownie), `runs-on` (runner, na którym szedł build).
-- **Artefakt digestu (`push: true`):** `image-digest-<obraz>-sha256-<hex>` (`<obraz>` = ostatni człon nazwy), plik `image-digest.txt` z linią `<image>@sha256:<hex>`, retencja 90 dni. Nie koliduje z dawnym `image-digest-sha256-<hex>` z jobów `digest` projektów.
-- **`version.yml`, wejścia:** `version-file`, `version-pattern` (regex Pythona z jedną grupą, tryb wieloliniowy), `images` (`<image>@sha256:<hex>` oddzielone spacją lub nową linią), `trusted`, `runs-on`; wyniki `version`, `tag`, `released`. Wersja musi mieć postać `X.Y.Z`. Brak taga `vX.Y.Z` → przy `trusted == 'true'` dopina `:X.Y.Z` do każdego digestu (`imagetools create`, poświadczenia w osobnym `DOCKER_CONFIG`), potem zakłada tag (adnotowany, przez API); bez zaufania tylko uwaga. Tag na tym commicie → nic. Tag na innym commicie → nic, jeśli to przodek, a ten commit nie zmienił wersji (zwykła zmiana po wydaniu); inaczej błąd. Publikuje tylko push na gałąź domyślną. Błąd `version` czerwieni przebieg (`deploy verify` go nie przyjmie). Wywołujący potrzebuje `concurrency` na gałąź (jak szablon w infra).
-- **Wywołanie (jeden obraz + wydanie)** — dwa obrazy: drugi job `build-<wariant>` z `image`/`dockerfile`/`target`, a w `images` obu oddzielonych spacją:
+## Szablon projektu
 
 ```yaml
+name: platform
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: platform-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  test:
+    uses: klima-kar/platform-ci/.github/workflows/test.yml@main
+    with:
+      docs-paths: '*.md docs/'
+    permissions:
+      contents: read
   build:
     needs: test
-    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
-    uses: klima-kar/platform-ci/.github/workflows/build.yml@<sha>
+    uses: klima-kar/platform-ci/.github/workflows/build.yml@main
     with:
-      runs-on: ${{ vars.CI_BUILD_RUNS_ON || vars.CI_RUNS_ON || '"ubuntu-latest"' }}
-    permissions: { contents: read, packages: write, pull-requests: read }
-  image-check: # PR: ten sam build bez wypychania
-    if: github.event_name == 'pull_request'
-    uses: klima-kar/platform-ci/.github/workflows/build.yml@<sha>
-    with:
-      push: false
-      runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-latest"' }}
-    permissions: { contents: read, packages: write, pull-requests: read }
+      paths: Dockerfile .dockerignore pyproject.toml src/ .github/workflows/platform.yml
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: read
   version:
     needs: build
-    uses: klima-kar/platform-ci/.github/workflows/version.yml@<sha>
+    uses: klima-kar/platform-ci/.github/workflows/version.yml@main
     with:
       version-file: pyproject.toml
       version-pattern: '^version\s*=\s*"([^"]+)"'
       images: ${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}
       trusted: ${{ needs.build.outputs.trusted }}
       runs-on: ${{ needs.build.outputs.runs-on }}
-    permissions: { contents: write, packages: write }
-```
-
-- **`release-pr.yml` usunięty** (nieużywany od 2026-11-04; wdrożenia: ADR-0012 w infra). Projekty przypięte do starszych SHA działają dalej.
-
-## Strażnicy (`guards.yml`, infra#228)
-
-| Akcja | Co sprawdza | Wynik |
-|---|---|---|
-| `actions/agents` ([agents_check.py](actions/agents/agents_check.py)) | budżet kontekstu: `AGENTS.md`/`CLAUDE.md` ≤ 10 000 B, `description` skilla ≤ 200 znaków (oraz `name`); układ plików agentów jak `agents-check` w infra | **kto dotyka, ten naprawia:** błąd tylko dla plików zmienionych w PR, reszta to uwagi. Najpierw test czułości (`--self-test`) |
-| `actions/gate-files` ([gate_files.py](actions/gate-files/gate_files.py)) | PR zmienia pliki własnej bramki: plik bazowy zapadki, wyjątki, hooki, `REVIEW.md`, komenda weryfikacji, workflowy, konfiguracja kontroli komentarzy i `.md` oraz lista repo `.github/gate-files` (czytana z gałęzi bazowej) | ostrzeżenie i sekcja w podsumowaniu; nigdy nie blokuje |
-| `actions/comments` ([check_comments.py](actions/comments/check_comments.py), infra#681) | polityka komentarzy z ERP (`bin/check-comments`): wolno tylko dyrektywy narzędzi, licencje, `TODO(#N)`, `WHY: <powód>` (z liniami kontynuacji) i JSDoc na `export ` w `jsdoc_export_dirs`; stare komentarze zamrożone w `.comment-baseline.json` (format ERP) | `comments-mode: auto` (domyślnie): `observe` tylko w repo z `.comment-baseline.json` lub `.github/comment-policy.json`, inaczej pominięte z uwagą; `observe`/`enforce` zawsze, `off` wyłącza. Kto dotyka, ten naprawia |
-| `actions/docs-budget` ([docs_check.py](actions/docs-budget/docs_check.py), infra#681) | `.md` ≤ 15 000 B (większe zamrożone w `.docs-baseline.json` mogą tylko maleć; nieaktualny wpis — plik usunięty albo już w limicie — to błąd niezależnie od zakresu PR, usuń go `--prune`); nowe pliki o nazwach roboczych (`SPEC.md`, `task.md`, `TODO.md`, `PLAN.md`, `*_PLAN.md`, `*_REPORT.md`, `RECON.md`, `STATE.md`, `HISTORY.md`, `deploy/*.md`) odrzucone — plany i stan do Issues, wdrożenia do `infra` | `docs-mode: observe` (domyślnie), `enforce`, `off`. Rozmiar liczy się dla plików zmienionych w PR, nazwa dla dodanych |
-
-- **Języki komentarzy:** `.py`, `.js/.mjs/.cjs/.ts/.tsx/.jsx`, `.html` (HTML i Django/Jinja, `<script>` jako JS, `<style>` jako CSS), `.astro` (HTML, frontmatter, wyrażenia `{…}` z zagnieżdżonym JSX, `<script>`, `<style>`), `.sh/.bash`, `.yml/.yaml`, `.css`, `.scss/.less/.sass` (też `//`, poza napisami i `url(...)`), `.php`, `.pl/.pm`, `Dockerfile*` (bez `Dockerfile.md`), `.htaccess`, skrypty bez rozszerzenia z shebangiem (python, perl, node, sh). Shell, YAML, Python, JS i PHP: komentarze całoliniowe i na końcu linii (napisy, heredoki, `$#`, `${#a[@]}`, arytmetyka i wzorce `case` to nie komentarze); bloki `|`/`>` YAML to dane, poza `run:` (shell; Python przy `shell: python`; inne powłoki pominięte) i `script:` akcji `actions/github-script` (JS) — te sprawdzane jak kod; Dockerfile, Perl i `.htaccess`: tylko całoliniowe. Dyrektywy tylko we własnym języku (`noqa` w Pythonie, `shellcheck` w shellu, `syntax=`/`hadolint` w Dockerfile, `global` w bloku JS) plus wspólne (licencje, `i18n-pl`, `gitleaks:allow`); w YAML wolno `# vX.Y.Z` za pinem SHA akcji. Pusty komentarz i samo `WHY:` bez powodu to błąd. Bez `--base` liczy się całe drzewo (lokalnie, pre-commit, push).
-- **Konfiguracja (opcjonalna, pliki bramki):** `.github/comment-policy.json` — `enabled`, `include`/`exclude` (wpis z `/` na końcu = katalog na dowolnej głębokości, inny = regex; domyślnie bez `migrations/`, `node_modules/`, `dist/`, `build/`, `.venv/`, `vendor/`, `static/`, `*.min.js`), `jsdoc_export_dirs`, `extra_directives`, `baseline_file`. `.github/docs-budget.json` — `max_bytes`, `exclude`/`extra_exclude` (globy jak w `gate_files.py`; domyślnie `CHANGELOG.md`, `content/`, `input/`, `build/`, `tests/golden/`, `**/rules/srd-*/`, `**/posnet/docs/` i katalogi zależności), `forbidden_patterns`/`extra_forbidden_patterns`, `allow_names`, `baseline_file`.
-- **Włączenie w projekcie:** `python3 check_comments.py . --init` i `python3 docs_check.py . --init` zapisują pliki bazowe (zapadka: `--prune` tylko usuwa lub obniża wpisy, `check_comments.py . --move OLD NEW` przy zmianie nazwy pliku). Commit pliku bazowego to zmiana bramki — opisz ją w PR.
-- **Tryb obserwacji:** nowe bramki w projektach startują z `agents-mode: observe` (problem w zmienionym pliku = ostrzeżenie); przejście na `enforce` to osobny PR po okresie obserwacji. Własne `checks.yml` działa z `LINT_MODE: enforce` (`agents`, komentarze, budżet `.md`, `actionlint`, `zizmor`).
-- **Skrypty z gałęzi bazowej:** `guards.yml` woła akcje przez `uses: $/actions/...` (to samo repo i SHA, które przypiął wywołujący), więc PR projektu nie zmieni kontroli, która go ocenia; własne PR-y `platform-ci` uruchamiają kopie skryptów z `HEAD^1` (`checks.yml`). Zmienione pliki = różnica względem `HEAD^1` checkoutu scalenia PR od GitHuba (tylko zmiany PR, nawet gdy gałąź bazowa poszła dalej); przy innym checkoucie — względem SHA bazy PR. Wymaga runnera ≥ 2.336.0.
-- **Wywołanie w repo projektu** (obok `test`, wymaga `actions/checkout` z `fetch-depth: 0` — robi to `guards.yml`):
-
-```yaml
-  guards:
-    uses: klima-kar/platform-ci/.github/workflows/guards.yml@<sha>
-    with:
-      runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-latest"' }}
     permissions:
-      contents: read
+      contents: write
+      packages: write
 ```
 
-- **Repo publiczne** (OotD, klimakar-website) nie wywołają prywatnego `platform-ci`: kopiują skrypt (samodzielny, Python 3.9+ i git; tak samo `check_comments.py` i `docs_check.py`) do `.github/scripts/agents_check.py` z komentarzem o SHA źródła i uruchamiają **kopię z gałęzi bazowej**:
+Na PR zajmuje to dwa joby runnera (`test`, potem `build` albo jego pominięcie w kilka sekund), na pushu cztery (`test`, `route`, `build`, `version`). Drugi obraz: kolejny job `build-<wariant>` z `image`/`dockerfile`/`target` i oba obrazy w `images` oddzielone spacją. Repo bez obrazu: sam job `test` albo krok `actions/guards` we własnym jobie.
+
+**Runner:** wejście `runs-on` (JSON, np. `'["self-hosted","linux"]'`) jest opcjonalne. Puste = zmienna repo projektu `CI_RUNS_ON`, a bez niej `"ubuntu-latest"`. Zmiana runnera projektu to zmiana jednej zmiennej, bez edycji workflowu.
+
+**Wzorce ścieżek** (`paths`, `docs-paths`): oddzielone spacjami lub nowymi liniami; zakończony `/` = katalog z podkatalogami (od korzenia repo); inny = glob bash dopasowany do całej ścieżki, `*` przechodzi przez `/` (`*.md` = Markdown w całym repo).
+
+## `test.yml`
+
+Wejścia: `compose-file` (domyślnie `compose.dev.yml`), `docs-paths` (domyślnie puste), `runs-on`. Uprawnienia: `contents: read`.
+
+- Checkout z `fetch-depth: 2`, potem na PR krok `actions/guards` — także gdy PR zmienia tylko dokumentację.
+- Usługa testów: `x-platform.test` z pliku compose (domyślnie `test`), budowana i uruchamiana pod własną nazwą projektu compose (runner może dzielić demona Dockera).
+- PR, którego wszystkie pliki pasują do `docs-paths`, kończy się bez budowy i testów. Testy idą też po czerwonych strażnikach, żeby jeden przebieg pokazał wszystkie problemy.
+- Czasy kroków w podsumowaniu przebiegu.
+
+## `build.yml`
+
+Wejścia: `context` (`.`), `dockerfile` (`Dockerfile`), `target` (pusty = ostatni etap), `image` (domyślnie `ghcr.io/<owner>/<repo>`), `paths` (puste = zawsze buduj), `every-push` (`true`), `cache-scope` (domyślnie z nazwy obrazu), `prune-keep` (`10`), `runs-on`. Uprawnienia wywołującego: `contents: read`, `packages: write`, `pull-requests: read` (GitHub sprawdza je także dla przebiegu, który nic nie publikuje).
+
+Wyniki: `image`, `digest` (`sha256:…`, pusty, gdy nic nie opublikowano), `trusted` (`'true'`/`'false'`), `runs-on` (runner budowy — dla `version.yml`).
+
+- **Publikacja tylko na pushu na gałąź domyślną:** tag `sha-<commit>`, artefakt digestu i retencja GHCR. Każde inne zdarzenie (PR, push na inną gałąź, ręczne uruchomienie) = sam build bez logowania do GHCR.
+- **`paths` na PR:** gdy żaden zmieniony plik PR (lista z API, z poprzednią nazwą przy zmianie nazwy) nie pasuje, obraz nie jest budowany, a job kończy się na zielono. Brak listy, błąd API albo ≥ 3000 ścieżek = build.
+- **`paths` na pushu:** push zawsze buduje; przy `every-push: false` wzorce sprawdzają zakres pushu (`before...sha` z API). Nieznany lub zerowy `before`, błąd porównania, push nie fast-forward albo ≥ 300 ścieżek = build. `version.yml` po pominiętym buildzie niczego nie wydaje.
+- **Joby:** PR to jeden job (`route` pominięty). Na pushu na gałąź domyślną job `route` ([`actions/route`](actions/route)) decyduje o zaufaniu: zaufany build zostaje na runnerze projektu, niezaufany na runnerze self-hosted idzie na `ubuntu-latest`. „Re-run failed jobs” przez kogoś spoza właściciela i pierwotnego autora zatrzymuje się przed poświadczeniami.
+- **Cache:** na runnerach GitHuba cache GHA w zakresie `cache-scope` (dwa obrazy z jednego repo nie nadpisują sobie cache); na self-hosted lokalny BuildKit demona. Poświadczenia GHCR na self-hosted tylko w `DOCKER_CONFIG` joba.
+- **Artefakt digestu:** `image-digest-<obraz>-sha256-<hex>` z plikiem `image-digest.txt` (`<image>@sha256:<hex>`), retencja 90 dni.
+- **Retencja GHCR (`prune-keep`, `0` = wyłączona):** po pushu zostaje N najnowszych wersji z tagiem, właśnie zbudowany digest i każde wydanie (`X.Y.Z`); starsze wersje z tagiem i bez tagu starsze niż 24 h są usuwane. N musi pokryć buildy od ostatniego wdrożenia. Pakiety publiczne są pomijane. Błąd API (np. 403 bez roli *Admin* w *Package settings → Manage Actions access*) to tylko ostrzeżenie.
+
+## `version.yml`
+
+Wejścia: `version-file`, `version-pattern` (regex Pythona z jedną grupą, tryb wieloliniowy), `images` (`<image>@sha256:<hex>` oddzielone spacją lub nową linią), `trusted`, `runs-on`. Wyniki: `version`, `tag`, `released`. Job działa tylko na pushu (na PR nie zajmuje runnera); wywołujący potrzebuje `concurrency` na gałąź.
+
+- Wersja ma postać `X.Y.Z`. Brak taga `vX.Y.Z` → przy `trusted == 'true'` na pushu na gałąź domyślną dopina `:X.Y.Z` do każdego digestu (`imagetools create`), potem zakłada tag adnotowany przez API; bez zaufania tylko uwaga.
+- Tag na tym commicie → nic. Tag na innym commicie → nic, jeśli to przodek, a ten commit nie zmienił wersji; inaczej błąd („podbij wersję”).
+- `images` z samymi `<image>@` (build pominięty przez `paths`) → nic do wydania; część obrazów bez digestu → błąd.
+
+## `actions/route`
 
 ```yaml
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: agents (script from the base branch)
-        if: github.event_name == 'pull_request'
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          if [ "$(git rev-parse -q --verify 'HEAD^2' || true)" = "$PR_HEAD" ]; then base='HEAD^1'; else base=$PR_BASE; fi
-          git cat-file -e "$base^{commit}"
-          f=.github/scripts/agents_check.py
-          # WHY: the first PR adding the copy has none on the base - it runs its own (a gate file the reviewer checks).
-          if git cat-file -e "$base:$f" 2>/dev/null; then git show "$base:$f" > "$RUNNER_TEMP/agents_check.py"; else cp "$f" "$RUNNER_TEMP/agents_check.py"; fi
-          python3 "$RUNNER_TEMP/agents_check.py" --self-test
-          python3 "$RUNNER_TEMP/agents_check.py" . --base "$base" --github
+      - id: route
+        uses: klima-kar/platform-ci/actions/route@main
+      - if: steps.route.outputs.trusted == 'true'
+        run: ./publish.sh
 ```
 
-- **Testy:** `python3 -m unittest discover -s tests` (syntetyczne repo, bez sieci); lokalnie: `python3 actions/<akcja>/<skrypt>.py <repo> [--base origin/main] [--mode enforce]` i `--self-test`.
+Wejście `owner` (domyślnie `karpiq24`); wyniki `trusted` (`'true'`/`'false'`) i `why`. Job potrzebuje `pull-requests: read`. Zaufany jest tylko przebieg na gałęzi domyślnej (pełny ref) i tylko gdy: uruchomił go właściciel, albo to push scalenia PR do gałęzi domyślnej (merge commit = ten SHA, a głowa PR ≠ ten SHA — PR „scalony” bezpośrednim pushem swojej głowy się nie liczy). GitHub łączy commit z PR z opóźnieniem: trzy próby co 10 s; trzy błędy API = błąd kroku. Ponowne uruchomienie przez kogoś innego niż właściciel lub pierwotny autor nie jest zaufane.
+
+## `actions/guards`
+
+```yaml
+      - uses: actions/checkout@<sha>
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: klima-kar/platform-ci/actions/guards@main
+```
+
+Jeden krok; `test.yml` woła go sam. Tylko na `pull_request` — na innych zdarzeniach jedna uwaga i sukces. Zasada **„kto dotyka, ten naprawia”**: ocenia tylko pliki zmienione w PR (różnica względem `HEAD^1` checkoutu scalenia PR od GitHuba, więc ruch gałęzi bazowej się nie liczy), reszta to uwagi. Zaostrzona reguła nie czerwieni gałęzi głównej. Skrypty pochodzą z `platform-ci`, nie z PR, więc PR nie zmienia kontroli, która go ocenia.
+
+**Checkout:** minimum `fetch-depth: 2` na domyślnym checkoucie scalenia PR (także z `filter: blob:none`). Inny checkout (np. głowa PR) potrzebuje `fetch-depth: 0`. Przy `blob:none` bez poświadczeń lista `.github/gate-files` zmieniona w PR nie jest czytelna z bazy — wtedy ostrzeżenie i tylko wzorce domyślne.
+
+Wejścia `agents-mode`, `comments-mode`, `docs-mode`: `enforce` (domyślnie), `observe` (problem = ostrzeżenie), `off`; dla komentarzy także `auto` (`observe` w repo z `.comment-baseline.json` lub `.github/comment-policy.json`, inaczej pominięte). Każda kontrola najpierw przechodzi test czułości (`--self-test`); raportowane są wszystkie cztery wyniki, także po błędzie wcześniejszej.
+
+| Kontrola | Co sprawdza | Wynik |
+|---|---|---|
+| agents ([`agents_check.py`](actions/guards/agents_check.py)) | `AGENTS.md`/`CLAUDE.md` ≤ 10 000 B, `name` i `description` skilla ≤ 200 znaków, układ plików agentów (`AGENTS.md` zamiast `CLAUDE.md`) | błąd dla plików zmienionych w PR |
+| gate files ([`gate_files.py`](actions/guards/gate_files.py)) | PR zmienia pliki własnej bramki: pliki bazowe zapadek, wyjątki, hooki, `REVIEW.md`, komenda weryfikacji, workflowy, konfiguracja kontroli i lista repo `.github/gate-files` (czytana z bazy) | ostrzeżenie i sekcja podsumowania; nigdy nie blokuje |
+| comments ([`check_comments.py`](actions/guards/check_comments.py)) | komentarze to tylko dyrektywy narzędzi, licencje, `TODO(#N)`, `WHY: <powód>` (z liniami kontynuacji) i JSDoc na `export` w `jsdoc_export_dirs`; stare zamrożone w `.comment-baseline.json` | błąd dla nowych komentarzy w zmienionych plikach |
+| docs budget ([`docs_check.py`](actions/guards/docs_check.py)) | `.md` ≤ 15 000 B (większe w `.docs-baseline.json` mogą tylko maleć; nieaktualny wpis to błąd); nowe pliki o nazwach roboczych (`SPEC.md`, `TODO.md`, `PLAN.md`, `*_REPORT.md`, `STATE.md`, `deploy/*.md` …) odrzucone — plany i stan do Issues | rozmiar dla zmienionych, nazwa dla dodanych |
+
+- **Języki komentarzy:** Python, JS/TS (`.js/.mjs/.cjs/.ts/.tsx/.jsx`), HTML (też Django/Jinja, `<script>`, `<style>`), Astro, shell, YAML (bloki `run:` jak shell, `script:` `actions/github-script` jak JS; w YAML wolno `# vX.Y.Z` za pinem SHA), CSS/SCSS/Less/Sass, PHP, Perl, `Dockerfile*`, `.htaccess`, skrypty z shebangiem. Dyrektywy tylko we własnym języku (`noqa`, `shellcheck`, `hadolint` …) plus wspólne (licencje, `i18n-pl`, `gitleaks:allow`). Pusty komentarz i samo `WHY:` to błąd.
+- **Konfiguracja (opcjonalna, pliki bramki):** `.github/comment-policy.json` — `enabled`, `include`/`exclude`, `jsdoc_export_dirs`, `extra_directives`, `baseline_file`. `.github/docs-budget.json` — `max_bytes`, `exclude`/`extra_exclude`, `forbidden_patterns`/`extra_forbidden_patterns`, `allow_names`, `baseline_file`.
+- **Pliki bazowe:** `check_comments.py . --init` i `docs_check.py . --init` zamrażają stan; `--prune` tylko usuwa lub obniża wpisy; `check_comments.py . --move OLD NEW` przy zmianie nazwy pliku. Commit pliku bazowego to zmiana bramki — opisz ją w PR.
+
+### Lokalnie (te same kontrole bez CI)
+
+```sh
+git clone https://github.com/klima-kar/platform-ci ~/platform-ci
+~/platform-ci/actions/guards/guards . --base origin/main
+```
+
+`guards [REPO_DIR] [--base REF] [--agents-mode M] [--comments-mode M] [--docs-mode M] [--github]` — wymaga bash, git i Pythona 3.9+. Bez `--base`: agents tylko raport, komentarze i budżet `.md` dla całego drzewa, gate files pominięte. Kod wyjścia: 0 = wszystko przeszło, 1 = któraś kontrola nie przeszła, 2 = błąd użycia.
+
+## Własne CI i zmiany
+
+[`platform.yml`](.github/workflows/platform.yml) (PR i push na `main`, `ubuntu-latest`): testy (`python3 -m unittest discover -s tests` — syntetyczne repo, bez sieci), strażnicy z gałęzi bazowej (PR nie ocenia sam siebie) i z bieżącego commita, `actionlint`, `zizmor`. Zmiany przez PR z zielonym CI; zmiana wejść, wyjść lub uprawnień wymaga poprawki wywołujących w tym samym cyklu.
