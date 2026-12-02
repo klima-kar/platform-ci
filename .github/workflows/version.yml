@@ -74,7 +74,7 @@ jobs:
             fail "version-pattern needs exactly one group: '$PATTERN'"
           refs=() unpublished=()
           for ref in $IMAGES; do
-            if [[ "$ref" == *@ ]]; then unpublished+=("${ref%@}"); continue; fi
+            if [[ "$ref" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+@$ ]]; then unpublished+=("${ref%@}"); continue; fi
             [[ "$ref" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || fail "invalid image '$ref' (expected ghcr.io/<owner>/<name>@sha256:<hex>)"
             refs+=("$ref")
           done

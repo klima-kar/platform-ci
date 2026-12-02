@@ -198,6 +198,8 @@ class VersionTest(unittest.TestCase):
             "image without digest": dict(images="ghcr.io/klima-kar/app:sha-1"),
             "image outside ghcr.io": dict(images=f"docker.io/klima-kar/app@{D1}"),
             "short digest": dict(images="ghcr.io/klima-kar/app@sha256:abc"),
+            "no image name": dict(images="@"),
+            "unpublished outside ghcr.io": dict(images="docker.io/klima-kar/app@"),
         }
         for label, kwargs in cases.items():
             with self.subTest(label):
