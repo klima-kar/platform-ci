@@ -543,8 +543,8 @@ class WorkflowShapeTest(unittest.TestCase):
         on_default = "github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
         self.assertIn(f"  route:\n    if: {on_default}\n", self.text)
         self.assertIn(f"      PUBLISH: ${{{{ {on_default} }}}}\n", self.text)
-        self.assertIn("    if: ${{ !cancelled() && (needs.route.result == 'success' || needs.route.result == 'skipped') }}",
-                      self.text)
+        self.assertIn("    if: ${{ !cancelled() && github.event_name != 'schedule' && "
+                      "(needs.route.result == 'success' || needs.route.result == 'skipped') }}", self.text)
         self.assertIn("uses: $/actions/route", self.text)
 
     def test_publishing_steps_only_on_publish(self):
