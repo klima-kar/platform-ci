@@ -56,7 +56,7 @@ jobs:
 
 Na PR zajmuje to dwa joby runnera (`test`, potem `build` albo jego pominięcie w kilka sekund), na pushu cztery (`test`, `route`, `build`, `version`). Drugi obraz: kolejny job `build-<wariant>` z `image`/`dockerfile`/`target` i oba obrazy w `images` oddzielone spacją. Repo bez obrazu: sam job `test` albo krok `actions/guards` we własnym jobie.
 
-**Runner:** wejście `runs-on` (JSON, np. `'["self-hosted","linux"]'`) jest opcjonalne. Puste = zmienna repo projektu `CI_RUNS_ON`, a bez niej `"ubuntu-latest"`. Zmiana runnera projektu to zmiana jednej zmiennej, bez edycji workflowu.
+**Runner:** wejście `runs-on` (JSON, np. `'["self-hosted","linux"]'`) jest opcjonalne. Puste = zmienna repo projektu `CI_RUNS_ON`, a bez niej `"ubuntu-latest"`. Zmiana runnera projektu to zmiana jednej zmiennej, bez edycji workflowu. Repo publiczne przyjmujące PR z forków nie powinno kierować ich na runnery self-hosted.
 
 **Wzorce ścieżek** (`paths`, `docs-paths`): oddzielone spacjami lub nowymi liniami; zakończony `/` = katalog z podkatalogami (od korzenia repo); inny = glob bash dopasowany do całej ścieżki, `*` przechodzi przez `/` (`*.md` = Markdown w całym repo).
 
@@ -64,7 +64,7 @@ Na PR zajmuje to dwa joby runnera (`test`, potem `build` albo jego pominięcie w
 
 Wejścia: `compose-file` (domyślnie `compose.dev.yml`), `docs-paths` (domyślnie puste), `runs-on`. Uprawnienia: `contents: read`.
 
-- Checkout z `fetch-depth: 2`, potem na PR krok `actions/guards` — także gdy PR zmienia tylko dokumentację.
+- Checkout z `fetch-depth: 2`, potem na PR krok `actions/guards` z trybami domyślnymi (`enforce`) — także gdy PR zmienia tylko dokumentację. Inne tryby: krok `actions/guards` z `with:` we własnym jobie.
 - Usługa testów: `x-platform.test` z pliku compose (domyślnie `test`), budowana i uruchamiana pod własną nazwą projektu compose (runner może dzielić demona Dockera).
 - PR, którego wszystkie pliki pasują do `docs-paths`, kończy się bez budowy i testów. Testy idą też po czerwonych strażnikach, żeby jeden przebieg pokazał wszystkie problemy.
 - Czasy kroków w podsumowaniu przebiegu.
@@ -112,7 +112,7 @@ Wejście `owner` (domyślnie `karpiq24`); wyniki `trusted` (`'true'`/`'false'`) 
       - uses: klima-kar/platform-ci/actions/guards@main
 ```
 
-Jeden krok; `test.yml` woła go sam. Tylko na `pull_request` — na innych zdarzeniach jedna uwaga i sukces. Zasada **„kto dotyka, ten naprawia”**: ocenia tylko pliki zmienione w PR (różnica względem `HEAD^1` checkoutu scalenia PR od GitHuba, więc ruch gałęzi bazowej się nie liczy), reszta to uwagi. Zaostrzona reguła nie czerwieni gałęzi głównej. Skrypty pochodzą z `platform-ci`, nie z PR, więc PR nie zmienia kontroli, która go ocenia.
+Jeden krok; `test.yml` woła go sam. Tylko na `pull_request` — na innych zdarzeniach jedna uwaga i sukces. Zasada **„kto dotyka, ten naprawia”**: ocenia tylko pliki zmienione w PR (różnica względem `HEAD^1` checkoutu scalenia PR od GitHuba, więc ruch gałęzi bazowej się nie liczy), reszta to uwagi. Zaostrzona reguła nie czerwieni gałęzi głównej. Skrypty pochodzą z `platform-ci`, nie z PR, więc PR nie zmienia kodu kontroli; konfigurację i pliki bazowe kontrole czytają z PR — ich zmianę zgłasza gate files, a ocenia recenzent. Runner potrzebuje bash, git i Pythona 3.9+.
 
 **Checkout:** minimum `fetch-depth: 2` na domyślnym checkoucie scalenia PR (także z `filter: blob:none`). Inny checkout (np. głowa PR) potrzebuje `fetch-depth: 0`. Przy `blob:none` bez poświadczeń lista `.github/gate-files` zmieniona w PR nie jest czytelna z bazy — wtedy ostrzeżenie i tylko wzorce domyślne.
 

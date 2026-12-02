@@ -367,6 +367,9 @@ class PathsTest(unittest.TestCase):
     def test_patterns_on_several_lines_and_no_glob_against_the_tree(self):
         build, _, _, _ = self.pr("README.md\n  docs/*.md", [self.pr_files("docs/new.md")])
         self.assertEqual(build, "true")
+        build, log, _, _ = self.pr("src/\nDockerfile", [self.pr_files("README.md")])
+        self.assertEqual(build, "false")
+        self.assertIn("::notice title=build::skipped - none of 1 changed paths matches src/ Dockerfile\n", log)
         build, _, _, _ = self.pr("docs/*.md", [self.pr_files("docs/other.txt")])
         self.assertEqual(build, "false")
 
@@ -499,6 +502,7 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(out["name"], f"image-digest-klimakar-kb-harvest-sha256-{7:064x}")
         self.assertRegex(out["name"], r"^image-digest-[a-z0-9._-]+-sha256-[0-9a-f]{64}$")
         self.assertNotRegex(out["name"], r"^image-digest-sha256-[0-9a-f]{64}$")
+        self.assertEqual(out["digest"], digest(7))
         self.assertEqual(Path(out["path"]).read_text(encoding="utf-8"),
                          f"ghcr.io/klima-kar/klimakar-kb-harvest@{digest(7)}\n")
         self.assertIn(f"ghcr.io/klima-kar/klimakar-kb-harvest@{digest(7)}", (tmp / "summary").read_text(encoding="utf-8"))
@@ -550,7 +554,7 @@ class WorkflowShapeTest(unittest.TestCase):
             window = "\n".join(lines[i - 1:i + 4])
             self.assertIn("steps.paths.outputs.build == 'true' && env.PUBLISH == 'true'", window, marker)
         self.assertIn("push: ${{ env.PUBLISH == 'true' }}", self.text)
-        self.assertIn("digest: ${{ env.PUBLISH == 'true' && steps.push.outputs.digest || '' }}", self.text)
+        self.assertIn("digest: ${{ steps.artifact.outputs.digest }}", self.text)
 
     def test_skipped_build_runs_no_build_step(self):
         lines = self.text.splitlines()

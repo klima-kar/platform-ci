@@ -51,7 +51,7 @@ checker() {
     echo "guards: $name self-test failed (exit $rc) - the checker no longer trips, its result does not count"
   else
     echo "$name: sensitivity self-test ok"
-    "$py" "$here/$script" "$repo" ${base:+--base "$base"} --mode "$mode" "${github[@]}" || rc=$?
+    "$py" "$here/$script" "$repo" ${base:+--base "$base"} --mode "$mode" ${github[@]+"${github[@]}"} || rc=$?
   fi
   group endgroup
   names+=("$name") results+=("$rc")
@@ -61,7 +61,7 @@ checker agents agents_check.py "$agents"
 if [ -n "$base" ]; then
   rc=0
   group group "guards: gate files"
-  "$py" "$here/gate_files.py" "$repo" --base "$base" "${github[@]}" || rc=$?
+  "$py" "$here/gate_files.py" "$repo" --base "$base" ${github[@]+"${github[@]}"} || rc=$?
   group endgroup
   names+=("gate files") results+=("$rc")
 else
