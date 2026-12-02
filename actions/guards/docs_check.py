@@ -21,8 +21,7 @@ fit the budget and lowers the others to their current size; never adds). A stale
 the budget) is a finding wherever it is, so the baseline only shrinks.
 --self-test runs the sensitivity test on synthetic repositories (exit 2 when the check no longer trips).
 
-Standalone on purpose (Python 3.9+ stdlib, git), like agents_check.py: public repositories copy it and run the
-base-branch copy. Read only (apart from the baseline helpers); runs nothing from the repository.
+Standalone on purpose (Python 3.9+ stdlib, git), like agents_check.py; actions/guards/guards runs it. Read only (apart from the baseline helpers); runs nothing from the repository.
 Exit: 0 = ok or observe mode, 1 = findings in enforce mode, 2 = usage error or failed self-test.
 """
 from __future__ import annotations

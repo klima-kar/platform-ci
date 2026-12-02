@@ -17,10 +17,14 @@ on:
         description: image name (default ghcr.io/<owner>/<repo>)
         type: string
         default: ""
-      push:
+      paths:
         description: >-
-          true = push sha-<commit>, upload the digest artifact and prune GHCR; false = build only (a PR check) without
-          GHCR credentials
+          patterns separated by spaces, e.g. "Dockerfile src/ *.toml"; a pull request that changes none of them skips the
+          build (and so does a push with every-push false); empty = always build
+        type: string
+        default: ""
+      every-push:
+        description: true = every push builds (and publishes on the default branch); false = paths apply to pushes too
         type: boolean
         default: true
       cache-scope:
@@ -28,11 +32,7 @@ on:
         type: string
         default: ""
       runs-on:
-        description: runner (JSON), e.g. '["self-hosted","ci-runner"]'
-        type: string
-        default: '"ubuntu-latest"'
-      buildkit:
-        description: remote BuildKit address (tcp://...); empty = local Docker BuildKit on a self-hosted runner, buildx with the GHA cache on GitHub's
+        description: runner (JSON), e.g. '["self-hosted","linux"]'; empty = the repository variable CI_RUNS_ON, else "ubuntu-latest"
         type: string
         default: ""
       prune-keep:
@@ -46,79 +46,65 @@ on:
         description: image name (lowercase, no tag)
         value: ${{ jobs.build.outputs.image }}
       digest:
-        description: sha256:<hex> of the pushed image; empty with push false
+        description: sha256:<hex> of the published image; empty when nothing was published
         value: ${{ jobs.build.outputs.digest }}
       trusted:
-        description: "'true' only for an owner push/run or a PR merge on the default branch (job route); input of version.yml"
-        value: ${{ jobs.route.outputs.trusted }}
+        description: "'true' only for an owner push/run or a PR merge on the default branch (actions/route); input of version.yml"
+        value: ${{ jobs.route.outputs.trusted || 'false' }}
       runs-on:
         description: the runner (JSON) the build ran on - pass it to version.yml
-        value: ${{ jobs.route.outputs.runs-on }}
+        value: ${{ jobs.build.outputs.runs-on }}
 permissions:
   contents: read
   packages: write
 jobs:
   route:
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ${{ fromJSON(inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
     outputs:
       runs-on: ${{ steps.r.outputs.runs-on }}
-      buildkit: ${{ steps.r.outputs.buildkit }}
-      mode: ${{ steps.r.outputs.mode }}
-      trusted: ${{ steps.r.outputs.trusted }}
+      trusted: ${{ steps.trust.outputs.trusted }}
     steps:
+      - id: trust
+        uses: $/actions/route
       - id: r
         env:
-          GH_TOKEN: ${{ github.token }}
-          RUNS_ON: ${{ inputs.runs-on }}
-          BUILDKIT: ${{ inputs.buildkit }}
-          PUSH: ${{ inputs.push }}
-          DEFAULT: ${{ github.event.repository.default_branch }}
-          OWNER: karpiq24
-          TRIGGERING: ${{ github.triggering_actor }}
+          RUNS_ON: ${{ inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"' }}
+          TRUSTED: ${{ steps.trust.outputs.trusted }}
+          WHY: ${{ steps.trust.outputs.why }}
         run: |
           set -euo pipefail
-          trusted=false
-          triggering=$TRIGGERING
-          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ]; then why="ref $GITHUB_REF is not the default branch"
-          elif [ "$triggering" != "$GITHUB_ACTOR" ] && [ "$triggering" != "$OWNER" ]; then
-            why="re-run by $triggering of a run by $GITHUB_ACTOR"
-          elif [ "$GITHUB_ACTOR" = "$OWNER" ]; then trusted=true why="push/run by the owner"
-          elif [ "$GITHUB_EVENT_NAME" = push ] && gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
-                 | jq -e --arg sha "$GITHUB_SHA" --arg b "$DEFAULT" 'any(.[]; .merged_at != null and .merge_commit_sha == $sha and .base.ref == $b)' >/dev/null; then
-            trusted=true why="PR merge into $DEFAULT ($GITHUB_ACTOR)"
-          else why="push by $GITHUB_ACTOR without a PR merge"; fi
-          hosted=false; [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && hosted=true
-          runs_on=$RUNS_ON buildkit=""
-          if [ "$PUSH" != true ]; then
-            mode=local; [ "$hosted" = false ] || mode=hosted
-            echo "::notice::build only (push: false): $RUNS_ON, $mode BuildKit"
-          elif [ "$hosted" = true ] && [ -z "$BUILDKIT" ]; then
-            mode=hosted
-            echo "::notice::build: $RUNS_ON, hosted BuildKit (trusted: $trusted - $why)"
-          elif [ "$trusted" = true ]; then
-            buildkit=$BUILDKIT mode=local; [ -z "$BUILDKIT" ] || mode=remote
-            echo "::notice::build: $RUNS_ON, $mode BuildKit ($why)"
+          runs_on=$RUNS_ON
+          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+            echo "::notice::build: $RUNS_ON, hosted BuildKit (trusted: $TRUSTED - $WHY)"
+          elif [ "$TRUSTED" = true ]; then
+            echo "::notice::build: $RUNS_ON, local BuildKit ($WHY)"
           else
-            runs_on='"ubuntu-latest"' mode=hosted
-            echo "::warning::build on ubuntu-latest: $why"
+            runs_on='"ubuntu-latest"'
+            echo "::warning::build on ubuntu-latest: $WHY"
           fi
-          { echo "runs-on=$runs_on"; echo "buildkit=$buildkit"; echo "mode=$mode"; echo "trusted=$trusted"; } >> "$GITHUB_OUTPUT"
+          echo "runs-on=$runs_on" >> "$GITHUB_OUTPUT"
 
   build:
     needs: route
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on) }}
+    if: ${{ !cancelled() && (needs.route.result == 'success' || needs.route.result == 'skipped') }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: read
+    env:
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     outputs:
       image: ${{ steps.name.outputs.image }}
-      digest: ${{ inputs.push && steps.push.outputs.digest || '' }}
+      digest: ${{ env.PUBLISH == 'true' && steps.push.outputs.digest || '' }}
+      runs-on: ${{ needs.route.outputs.runs-on || inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - id: name
         env:
           IMG: ${{ inputs.image }}
@@ -130,9 +116,60 @@ jobs:
           [[ "$image" =~ ^[a-z0-9.-]+(:[0-9]+)?/([a-z0-9._-]+/)*[a-z0-9._-]+$ ]] || { echo "::error::invalid image name: $image"; exit 1; }
           scope=${SCOPE:-${image#*/}}
           { echo "image=$image"; echo "name=${image##*/}"; echo "scope=${scope//\//-}"; } >> "$GITHUB_OUTPUT"
+      - id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATHS: ${{ inputs.paths }}
+          EVERY_PUSH: ${{ inputs.every-push }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          set -f # WHY: patterns are word-split unquoted - they must not glob against the work tree
+          # shellcheck disable=SC2053 # the unquoted right-hand side is the glob match
+          path_matches() {
+            local path=$1 pattern; shift
+            for pattern in "$@"; do
+              if [[ $pattern == */ ]]; then [[ $path == "$pattern"* ]] && return 0
+              else [[ $path == $pattern ]] && return 0; fi
+            done
+            return 1
+          }
+          read -r -d '' -a pats <<< "$PATHS" || true # WHY: -d '' reads every line and returns 1 at EOF
+          build=true list="" limit=0
+          if [ "${#pats[@]}" -eq 0 ]; then why="no paths"
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] && [[ "$PR" =~ ^[0-9]+$ ]]; then
+            limit=3000 # WHY: GitHub lists at most 3000 files of a pull request
+            list=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+                     --jq '.[] | .filename, (.previous_filename // empty)') || { why="PR files unavailable"; list=""; }
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$EVERY_PUSH" != true ]; then
+            limit=300 # WHY: a comparison lists at most 300 files
+            if ! [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] || [[ "$BEFORE" =~ ^0+$ ]]; then why="no previous commit"
+            elif ! cmp=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" \
+                           --jq '.status, (.files[] | .filename, (.previous_filename // empty))'); then why="comparison failed"
+            elif [ "$(head -n1 <<< "$cmp")" != ahead ]; then why="the push is not a fast-forward"
+            else list=$(tail -n +2 <<< "$cmp"); fi
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then why="every push builds"
+          else why="$GITHUB_EVENT_NAME"; fi
+          files=()
+          [ -z "$list" ] || mapfile -t files <<< "$list"
+          if [ -z "$list" ]; then why=${why:-no changed files}
+          elif [ "${#files[@]}" -ge "$limit" ]; then why="${#files[@]} paths, the list may be truncated"
+          else
+            build=false why="no changed file matches paths"
+            for file in "${files[@]}"; do
+              if path_matches "$file" "${pats[@]}"; then build=true why="$file matches paths"; break; fi
+            done
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "build: $build ($why)"
+          if [ "$build" = false ]; then
+            echo "::notice title=build::skipped - none of ${#files[@]} changed paths matches $PATHS"
+            echo "### build: skipped - none of ${#files[@]} changed paths matches \`$PATHS\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
       # WHY: "Re-run failed jobs" reuses route's outputs from the first attempt.
       - id: rerun
-        if: ${{ inputs.push && needs.route.outputs.mode != 'hosted' }}
+        if: ${{ env.PUBLISH == 'true' && runner.environment != 'github-hosted' }}
         env:
           OWNER: karpiq24
           TRIGGERING: ${{ github.triggering_actor }}
@@ -142,59 +179,49 @@ jobs:
             echo "::error::job re-run by $TRIGGERING of a run by $GITHUB_ACTOR on a self-hosted runner - re-run the whole workflow (route sends it to ubuntu-latest)"
             exit 1
           fi
-      # WHY: runners on the ci-runner VM share the `runner` home and one daemon, so GHCR credentials never go to
+      - if: steps.paths.outputs.build == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # WHY: self-hosted runners may share one home and Docker daemon, so GHCR credentials never go to
       # ~/.docker/config.json.
       - name: per-job Docker config
-        if: ${{ needs.route.outputs.mode != 'hosted' }}
+        if: ${{ steps.paths.outputs.build == 'true' && runner.environment != 'github-hosted' }}
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/docker"
           mkdir -p "$dir" && chmod 700 "$dir"
           echo "DOCKER_CONFIG=$dir" >> "$GITHUB_ENV"
       - id: buildx
-        if: ${{ needs.route.outputs.mode != 'remote' }}
+        if: steps.paths.outputs.build == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          driver: ${{ needs.route.outputs.mode == 'local' && 'docker' || 'docker-container' }}
-      - if: ${{ inputs.push && needs.route.outputs.mode != 'remote' }}
+          driver: ${{ runner.environment == 'github-hosted' && 'docker-container' || 'docker' }}
+      - if: ${{ steps.paths.outputs.build == 'true' && env.PUBLISH == 'true' }}
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # WHY: `docker login` needs a Docker daemon, which a remote BuildKit runner lacks.
-      - id: remote
-        if: ${{ needs.route.outputs.mode == 'remote' }}
-        env:
-          BUILDKIT: ${{ needs.route.outputs.buildkit }}
-          GHCR_USER: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          [[ "$BUILDKIT" =~ ^tcp://[a-z0-9.-]+:[0-9]+$ ]] || { echo "invalid BuildKit address: $BUILDKIT" >&2; exit 1; }
-          ( umask 077; printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' "$(printf '%s:%s' "$GHCR_USER" "$GHCR_TOKEN" | base64 -w0)" > "$DOCKER_CONFIG/config.json" )
-          name="remote-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
-          docker buildx create --name "$name" --driver remote "$BUILDKIT" >/dev/null
-          docker buildx inspect --bootstrap "$name" >/dev/null
-          echo "builder=$name" >> "$GITHUB_OUTPUT"
       - id: push
+        if: steps.paths.outputs.build == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          builder: ${{ steps.remote.outputs.builder || steps.buildx.outputs.name }}
+          builder: ${{ steps.buildx.outputs.name }}
           context: ${{ inputs.context }}
           file: ${{ inputs.dockerfile }}
           target: ${{ inputs.target }}
-          push: ${{ inputs.push }}
+          push: ${{ env.PUBLISH == 'true' }}
           provenance: false
           sbom: false
-          tags: ${{ inputs.push && format('{0}:sha-{1}', steps.name.outputs.image, github.sha) || '' }}
+          tags: ${{ env.PUBLISH == 'true' && format('{0}:sha-{1}', steps.name.outputs.image, github.sha) || '' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          cache-from: ${{ needs.route.outputs.mode == 'hosted' && format('type=gha,scope={0}', steps.name.outputs.scope) || '' }}
-          cache-to: ${{ inputs.push && needs.route.outputs.mode == 'hosted' && format('type=gha,mode=max,scope={0}', steps.name.outputs.scope) || '' }}
+          cache-from: ${{ runner.environment == 'github-hosted' && format('type=gha,scope={0}', steps.name.outputs.scope) || '' }}
+          cache-to: ${{ env.PUBLISH == 'true' && runner.environment == 'github-hosted' && format('type=gha,mode=max,scope={0}', steps.name.outputs.scope) || '' }}
       - id: artifact
-        if: ${{ inputs.push }}
+        if: ${{ steps.paths.outputs.build == 'true' && env.PUBLISH == 'true' }}
         env:
           IMAGE: ${{ steps.name.outputs.image }}
           NAME: ${{ steps.name.outputs.name }}
@@ -207,7 +234,7 @@ jobs:
           printf '%s@%s\n' "$IMAGE" "$DIGEST" > "$dir/image-digest.txt"
           { echo "name=image-digest-$NAME-${DIGEST/:/-}"; echo "path=$dir/image-digest.txt"; } >> "$GITHUB_OUTPUT"
           echo "### $IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
-      - if: ${{ inputs.push }}
+      - if: ${{ steps.paths.outputs.build == 'true' && env.PUBLISH == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.artifact.outputs.name }}
@@ -216,7 +243,7 @@ jobs:
           retention-days: 90
       - id: prune
         name: prune old GHCR versions
-        if: ${{ inputs.push }}
+        if: ${{ steps.paths.outputs.build == 'true' && env.PUBLISH == 'true' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -266,10 +293,6 @@ jobs:
           done <<< "$plan"
           echo "::notice title=GHCR prune::$owner/$pkg: deleted $deleted version(s), kept the newest $KEEP tagged and the current digest"
           echo "- GHCR $owner/$pkg: deleted $deleted old version(s) (prune-keep $KEEP)" >> "$GITHUB_STEP_SUMMARY"
-      - name: remove builder and GHCR credentials
-        if: ${{ always() && needs.route.outputs.mode != 'hosted' }}
-        env:
-          NAME: ${{ steps.remote.outputs.builder }}
-        run: |
-          [ -z "$NAME" ] || docker buildx rm "$NAME" >/dev/null 2>&1 || true
-          rm -rf "$RUNNER_TEMP/docker"
+      - name: remove GHCR credentials
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: rm -rf "$RUNNER_TEMP/docker"
