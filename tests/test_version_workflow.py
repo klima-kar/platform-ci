@@ -206,6 +206,24 @@ class VersionTest(unittest.TestCase):
                 self.assertIn("::error title=version::", result.stderr)
                 self.assertEqual((gh.calls(), docker), ([], []))
 
+    def test_images_skipped_by_build_paths_release_nothing(self):
+        for images in ("ghcr.io/klima-kar/app@", "ghcr.io/klima-kar/app@ ghcr.io/klima-kar/app-worker@"):
+            with self.subTest(images=images):
+                result, gh, docker, out = self.run_release(self.routes(), images=images)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("no image published in this run", result.stdout)
+                self.assertEqual((gh.calls(), docker), ([], []))
+                self.assertEqual(out, {"released": "false"})
+
+    def test_release_needs_every_image(self):
+        result, gh, docker, _ = self.run_release(self.routes(), images=f"ghcr.io/klima-kar/app@{D1} ghcr.io/klima-kar/w@")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("::error title=version::ghcr.io/klima-kar/w not published in this run", result.stderr)
+        self.assertEqual((gh.calls(), docker), ([], []))
+
+    def test_job_runs_only_on_push(self):
+        self.assertIn("  version:\n    if: github.event_name == 'push'\n", WORKFLOW.read_text(encoding="utf-8"))
+
     def test_failed_image_name_creates_no_tag(self):
         result, gh, docker, _ = self.run_release(self.routes(), docker_exit="1")
         self.assertNotEqual(result.returncode, 0)

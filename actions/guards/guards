@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+usage() {
+  cat <<'EOF'
+usage: guards [REPO_DIR] [--base REF] [--agents-mode MODE] [--comments-mode MODE] [--docs-mode MODE] [--github]
+
+Runs the sensitivity self-tests and the four checkers (agents, gate files, comments, docs budget) on REPO_DIR
+(default: .), reports every result and exits 1 when any of them failed.
+
+  --base REF            base of the change, e.g. origin/main or HEAD^1 of a PR merge checkout: only files the change
+                        touches are graded ("who touches, fixes"); without it: agents report only, comments and docs
+                        budget grade the whole tree, gate files are skipped
+  --agents-mode MODE    enforce (default), observe or off
+  --comments-mode MODE  enforce (default), observe, auto or off
+  --docs-mode MODE      enforce (default), observe or off
+  --github              GitHub annotations and $GITHUB_STEP_SUMMARY
+EOF
+}
+
+repo=. base="" agents=enforce comments=enforce docs=enforce github=() repo_set=false
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base) [ $# -ge 2 ] || { usage >&2; exit 2; }; base=$2; shift 2 ;;
+    --agents-mode) [ $# -ge 2 ] || { usage >&2; exit 2; }; agents=$2; shift 2 ;;
+    --comments-mode) [ $# -ge 2 ] || { usage >&2; exit 2; }; comments=$2; shift 2 ;;
+    --docs-mode) [ $# -ge 2 ] || { usage >&2; exit 2; }; docs=$2; shift 2 ;;
+    --github) github=(--github); shift ;;
+    -h | --help) usage; exit 0 ;;
+    -*) echo "guards: unknown option $1" >&2; usage >&2; exit 2 ;;
+    *) [ "$repo_set" = false ] || { echo "guards: one REPO_DIR only" >&2; exit 2; }; repo=$1 repo_set=true; shift ;;
+  esac
+done
+case "$agents" in enforce | observe | off) ;; *) echo "guards: --agents-mode must be enforce, observe or off" >&2; exit 2 ;; esac
+case "$comments" in enforce | observe | auto | off) ;; *) echo "guards: --comments-mode must be enforce, observe, auto or off" >&2; exit 2 ;; esac
+case "$docs" in enforce | observe | off) ;; *) echo "guards: --docs-mode must be enforce, observe or off" >&2; exit 2 ;; esac
+[ -d "$repo" ] || { echo "guards: $repo is not a directory" >&2; exit 2; }
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+py=${PYTHON:-python3}
+names=() results=()
+group() { [ "${#github[@]}" -eq 0 ] || echo "::$1::${2:-}"; }
+
+checker() {
+  local name=$1 script=$2 mode=$3 rc=0 out
+  if [ "$mode" = off ]; then names+=("$name") results+=(off); return 0; fi
+  group group "guards: $name"
+  out=$("$py" "$here/$script" --self-test 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "$out"
+    echo "guards: $name self-test failed (exit $rc) - the checker no longer trips, its result does not count"
+  else
+    echo "$name: sensitivity self-test ok"
+    "$py" "$here/$script" "$repo" ${base:+--base "$base"} --mode "$mode" "${github[@]}" || rc=$?
+  fi
+  group endgroup
+  names+=("$name") results+=("$rc")
+}
+
+checker agents agents_check.py "$agents"
+if [ -n "$base" ]; then
+  rc=0
+  group group "guards: gate files"
+  "$py" "$here/gate_files.py" "$repo" --base "$base" "${github[@]}" || rc=$?
+  group endgroup
+  names+=("gate files") results+=("$rc")
+else
+  names+=("gate files") results+=(skipped)
+fi
+checker comments check_comments.py "$comments"
+checker "docs budget" docs_check.py "$docs"
+
+failed=0 table=""
+for i in "${!names[@]}"; do
+  case "${results[$i]}" in
+    0) state=ok ;;
+    off | skipped) state=${results[$i]} ;;
+    *) state="FAILED (exit ${results[$i]})"; failed=$((failed + 1)) ;;
+  esac
+  printf 'guards: %-12s %s\n' "${names[$i]}" "$state"
+  table+="| ${names[$i]} | $state |"$'\n'
+done
+mode_line="base ${base:-none}; modes: agents $agents, comments $comments, docs $docs"
+if [ "${#github[@]}" -gt 0 ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  { echo "### guards"; echo; echo "$mode_line"; echo; echo "| Checker | Result |"; echo "|---|---|"; printf '%s' "$table"; } >> "$GITHUB_STEP_SUMMARY"
+fi
+if [ "$failed" -gt 0 ]; then
+  [ "${#github[@]}" -eq 0 ] || echo "::error title=guards::$failed checker(s) failed ($mode_line) - see the groups above"
+  exit 1
+fi
+echo "guards: all passed ($mode_line)"

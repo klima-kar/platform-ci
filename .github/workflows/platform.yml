@@ -1,4 +1,4 @@
-name: checks
+name: platform
 on:
   pull_request:
   push:
@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: checks-${{ github.event.pull_request.number || github.ref }}
+  group: platform-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   checks:
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       LINT_MODE: enforce
@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
       - name: unit and sensitivity tests (tests/)
         run: python3 -m unittest discover -s tests -v
-      - name: agents, gate files, comments and docs budget (checkers from the base branch)
+      - name: guards from the base branch
         if: ${{ !cancelled() }}
         env:
           EVENT: ${{ github.event_name }}
@@ -34,24 +34,22 @@ jobs:
         run: |
           set -euo pipefail
           # WHY: a PR must not grade itself with the checkers it changes - the base commit's copies run here, the PR's
-          # own copy only when the base has none yet; the guards job runs the PR's copies to test the plumbing.
-          base=''
+          # own copy only when the base has none yet; the next step runs the PR's copy to test the action itself.
+          base='' dir="$RUNNER_TEMP/base-guards"
           if [ "$EVENT" = pull_request ]; then
             if [ "$(git rev-parse -q --verify 'HEAD^2' || true)" = "$PR_HEAD" ]; then base='HEAD^1'; else base=$PR_BASE; fi
             git cat-file -e "$base^{commit}" # WHY: without full history fail here, never fall back to the PR's copy
           fi
-          for f in actions/agents/agents_check.py actions/gate-files/gate_files.py \
-                   actions/comments/check_comments.py actions/docs-budget/docs_check.py; do
-            out="$RUNNER_TEMP/${f##*/}"
-            if [ -n "$base" ] && git cat-file -e "$base:$f" 2>/dev/null; then git show "$base:$f" > "$out"; else cp "$f" "$out"; fi
-          done
-          python3 "$RUNNER_TEMP/agents_check.py" --self-test
-          python3 "$RUNNER_TEMP/agents_check.py" . ${base:+--base "$base"} --mode "$LINT_MODE" --github
-          if [ -n "$base" ]; then python3 "$RUNNER_TEMP/gate_files.py" . --base "$base" --github; fi
-          python3 "$RUNNER_TEMP/check_comments.py" --self-test
-          python3 "$RUNNER_TEMP/check_comments.py" . ${base:+--base "$base"} --mode "$LINT_MODE" --github
-          python3 "$RUNNER_TEMP/docs_check.py" --self-test
-          python3 "$RUNNER_TEMP/docs_check.py" . ${base:+--base "$base"} --mode "$LINT_MODE" --github
+          mkdir -p "$dir"
+          if [ -n "$base" ] && git cat-file -e "$base:actions/guards/guards" 2>/dev/null; then
+            git archive "$base" actions/guards | tar -x -C "$dir"
+          else
+            cp -r --parents actions/guards "$dir"
+          fi
+          "$dir/actions/guards/guards" . ${base:+--base "$base"} --github
+      - name: guards action of this commit
+        if: ${{ !cancelled() }}
+        uses: $/actions/guards
       - name: actionlint (.github/workflows)
         if: ${{ !cancelled() }}
         run: |
@@ -88,9 +86,3 @@ jobs:
             if [ "$LINT_MODE" = enforce ] || [ "$rc" -lt 10 ] || [ "$rc" -gt 14 ]; then exit "$rc"; fi
             echo "- :warning: zizmor: findings (observe mode, job passes) - see the annotations" >> "$GITHUB_STEP_SUMMARY"
           fi
-  guards:
-    uses: $/.github/workflows/guards.yml
-    with:
-      runs-on: ${{ vars.CI_RUNS_ON || '"ubuntu-latest"' }}
-    permissions:
-      contents: read

@@ -10,7 +10,7 @@ Patterns: DEFAULT_PATTERNS plus the repository's own list `.github/gate-files` (
 from the BASE commit - a PR cannot take its own files off the list. Globs: `*` and `?` within a path segment, `**`
 across segments; a pattern without `/` matches a file or directory name at any depth; a pattern also matches
 everything below a directory it names (`scripts/ci` = `scripts/ci/**`). No `[...]` classes and no `!` negation.
-Standalone (Python 3.9+ stdlib, git), like agents_check.py: public repositories copy it and run the base-branch copy.
+Standalone (Python 3.9+ stdlib, git), like agents_check.py; actions/guards/guards runs it.
 """
 from __future__ import annotations
 
@@ -64,10 +64,12 @@ def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     return result
 
 
-def repo_patterns(repo: Path, base: str) -> list[str]:
+def repo_patterns(repo: Path, base: str) -> list[str] | None:
+    """None when the base has the list but its content is not readable (a blobless checkout without credentials)."""
     result = git(repo, "show", f"{base}:{REPO_LIST}", check=False)
     if result.returncode != 0:
-        return []
+        listed = git(repo, "ls-tree", "--name-only", base, "--", REPO_LIST, check=False).stdout.strip()
+        return None if listed else []
     return [line.strip() for line in result.stdout.splitlines()
             if line.strip().strip("/") and not line.lstrip().startswith("#")]
 
@@ -105,12 +107,17 @@ def main(argv: list[str] | None = None) -> int:
     repo = Path(args.repo)
     if not repo.is_dir():
         parser.error(f"not a directory: {repo}")
+    def warn(text: str) -> None:
+        print(f"::warning title=gate files::{escape(text)}" if args.github else f"warning: {text}")
+
     try:
-        patterns = {**DEFAULT_PATTERNS, f"this repository ({REPO_LIST})": repo_patterns(repo, args.base)}
+        own = repo_patterns(repo, args.base)
+        if own is None:
+            warn(f"gate-files: {REPO_LIST} of the base is not readable here - only the default patterns apply")
+        patterns = {**DEFAULT_PATTERNS, f"this repository ({REPO_LIST})": own or []}
         hits = match(changed_files(repo, args.base), patterns)
     except RuntimeError as exc:
-        text = f"gate-files: {exc} - skipped"
-        print(f"::warning title=gate files::{escape(text)}" if args.github else f"warning: {text}")
+        warn(f"gate-files: {exc} - skipped")
         return 0
     for path, category in hits:
         message = f"this change edits a gate file ({category}) - say so in the PR description; the reviewer checks it"

@@ -7,9 +7,9 @@ on:
         type: string
         default: compose.dev.yml
       runs-on:
-        description: runner (JSON) from the repo variable CI_RUNS_ON, e.g. '["self-hosted","devbox"]' (F-0141 in infra); default ubuntu-latest
+        description: runner (JSON), e.g. '["self-hosted","linux"]'; empty = the repository variable CI_RUNS_ON, else "ubuntu-latest"
         type: string
-        default: '"ubuntu-latest"'
+        default: ""
       docs-paths:
         description: 'documentation-only patterns separated by spaces, e.g. "*.md docs/ LICENSE"; empty = always test'
         type: string
@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    runs-on: ${{ fromJSON(inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 30
     env:
       CF: ${{ inputs.compose-file }}
@@ -31,8 +31,8 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Scope (documentation only?)
-        id: scope
+      - id: scope
+        name: Scope (documentation only?)
         env:
           DOCS_PATHS: ${{ inputs.docs-paths }}
         run: |
@@ -71,9 +71,11 @@ jobs:
           fi
           echo "docs-only=$docs_only" >> "$GITHUB_OUTPUT"
           echo "documentation only: $docs_only"
+      - name: Guards (pull requests, also documentation only)
+        uses: $/actions/guards
       - name: Build the test image
         id: build
-        if: steps.scope.outputs.docs-only != 'true'
+        if: ${{ !cancelled() && steps.scope.outcome == 'success' && steps.scope.outputs.docs-only != 'true' }}
         run: |
           set -o pipefail
           t0=$(date +%s%3N); trap 'rc=$?; echo "build $t0 $(date +%s%3N) $rc" >> "$RUNNER_TEMP/step-times"' EXIT
@@ -84,7 +86,7 @@ jobs:
           # WHY: the test service may sit behind a profile - `run` enables it by itself, `build` does not.
           docker compose --profile '*' -p "$PROJ" -f "$CF" build "$svc"
       - name: Tests in containers
-        if: steps.scope.outputs.docs-only != 'true'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           SVC: ${{ steps.build.outputs.svc }}
         run: |

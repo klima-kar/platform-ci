@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of actions/comments/check_comments.py on synthetic files and repositories (no network).
+"""Tests of actions/guards/check_comments.py on synthetic files and repositories (no network).
 
 The policy cases mirror tests/bin/test_check_comments.py in the ERP (the checker is a port of bin/check-comments).
 Run: python3 -m unittest discover -s tests
@@ -15,7 +15,7 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "actions" / "comments" / "check_comments.py"
+SCRIPT = Path(__file__).resolve().parent.parent / "actions" / "guards" / "check_comments.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import check_comments  # noqa: E402
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of actions/docs-budget/docs_check.py on synthetic repositories (no network).
+"""Tests of actions/guards/docs_check.py on synthetic repositories (no network).
 
 Run: python3 -m unittest discover -s tests
 """
@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "actions" / "docs-budget" / "docs_check.py"
+SCRIPT = Path(__file__).resolve().parent.parent / "actions" / "guards" / "docs_check.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import docs_check  # noqa: E402
 

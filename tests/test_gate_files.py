@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of actions/gate-files/gate_files.py on synthetic repositories (no network).
+"""Tests of actions/guards/gate_files.py on synthetic repositories (no network).
 
 Run: python3 -m unittest discover -s tests
 """
@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "actions" / "gate-files" / "gate_files.py"
+SCRIPT = Path(__file__).resolve().parent.parent / "actions" / "guards" / "gate_files.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import gate_files  # noqa: E402
 
