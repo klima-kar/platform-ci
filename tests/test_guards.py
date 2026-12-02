@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -256,6 +257,43 @@ class ActionStepTest(unittest.TestCase):
         rc, log = self.step(repo, base=origin.base, head=origin.head, docs="observe")
         self.assertEqual(rc, 0, log)
         self.assertIn("modes: agents enforce, comments enforce, docs observe", log)
+
+
+class HookEnvironmentTest(unittest.TestCase):
+    """Run from a git hook, the checkers inherit GIT_DIR and GIT_INDEX_FILE of the repository being committed to."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.victim = Path(self.tmp.name) / "victim"
+        self.victim.mkdir()
+        git(self.victim, "init", "-q", "-b", "main")
+        write(self.victim, {"a.txt": "a\n"})
+        git(self.victim, "add", "-A")
+        git(self.victim, "commit", "-q", "-m", "init")
+        self.hook_env = {**ENV, "GIT_DIR": str(self.victim / ".git"), "GIT_WORK_TREE": str(self.victim),
+                         "GIT_INDEX_FILE": str(self.victim / ".git" / "index")}
+
+    def state(self) -> tuple[str, str, str, bytes]:
+        return (git(self.victim, "rev-parse", "HEAD"), git(self.victim, "branch", "--list"),
+                (self.victim / ".git" / "config").read_text(encoding="utf-8"),
+                (self.victim / ".git" / "index").read_bytes())
+
+    def test_self_tests_leave_the_hook_repository_alone(self):
+        before = self.state()
+        for script in ("agents_check.py", "check_comments.py", "docs_check.py"):
+            with self.subTest(script=script):
+                result = subprocess.run([sys.executable, str(GUARDS_DIR / script), "--self-test"], env=self.hook_env,
+                                        cwd=self.tmp.name, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.state(), before)
+
+    def test_entry_point_leaves_the_hook_repository_alone(self):
+        before = self.state()
+        result = subprocess.run([str(GUARDS), str(self.victim)], env=self.hook_env, cwd=self.tmp.name,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.state(), before)
 
 
 if __name__ == "__main__":

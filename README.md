@@ -75,7 +75,7 @@ Wejścia: `context` (`.`), `dockerfile` (`Dockerfile`), `target` (pusty = ostatn
 
 Wyniki: `image`, `digest` (`sha256:…`, pusty, gdy nic nie opublikowano), `trusted` (`'true'`/`'false'`), `runs-on` (runner budowy — dla `version.yml`).
 
-- **Publikacja tylko na pushu na gałąź domyślną:** tag `sha-<commit>`, artefakt digestu i retencja GHCR. Każde inne zdarzenie (PR, push na inną gałąź, ręczne uruchomienie) = sam build bez logowania do GHCR.
+- **Publikacja tylko na pushu na gałąź domyślną:** tag `sha-<commit>`, artefakt digestu i retencja GHCR. Każde inne zdarzenie (PR, push na inną gałąź, ręczne uruchomienie) = sam build bez logowania do GHCR. Na harmonogramie (`schedule`) job budowy jest pomijany i nie zajmuje runnera: nocny przebieg wywołującego nie buduje obrazów.
 - **`paths` na PR:** gdy żaden zmieniony plik PR (lista z API, z poprzednią nazwą przy zmianie nazwy) nie pasuje, obraz nie jest budowany, a job kończy się na zielono. Brak listy, błąd API albo ≥ 3000 ścieżek = build.
 - **`paths` na pushu:** push zawsze buduje; przy `every-push: false` wzorce sprawdzają zakres pushu (`before...sha` z API). Nieznany lub zerowy `before`, błąd porównania, push nie fast-forward albo ≥ 300 ścieżek = build. `version.yml` po pominiętym buildzie niczego nie wydaje.
 - **Joby:** PR to jeden job (`route` pominięty). Na pushu na gałąź domyślną job `route` ([`actions/route`](actions/route)) decyduje o zaufaniu: zaufany build zostaje na runnerze projektu, niezaufany na runnerze self-hosted idzie na `ubuntu-latest`. „Re-run failed jobs” przez kogoś spoza właściciela i pierwotnego autora zatrzymuje się przed poświadczeniami.
