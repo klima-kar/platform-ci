@@ -1,6 +1,6 @@
 # platform-ci
 
-Wspólne workflowy i akcje GitHub Actions dla projektów Klima-Kar: testy w kontenerach, budowa obrazu do GHCR, wydania z pliku wersji i strażnicy jakości PR.
+Wspólne workflowy i akcje GitHub Actions dla projektów Klima-Kar: testy w kontenerach, budowa obrazu do GHCR i strażnicy jakości PR. Numer wersji i tag `vX.Y.Z` nadaje wdrożenie (`deploy` w `klima-kar/infra`), nie CI.
 
 Projekty wołają je z gałęzi `main` (bez przypinania SHA). Zmiana tutaj działa we wszystkich projektach po scaleniu jednego PR; złą zmianę cofa jeden revert. Akcje zewnętrzne są przypięte po SHA. Wymagany runner ≥ 2.336.0 (składnia `$/` dla akcji z tego samego repo i commita).
 
@@ -8,7 +8,6 @@ Projekty wołają je z gałęzi `main` (bez przypinania SHA). Zmiana tutaj dzia�
 |---|---|---|
 | [`test.yml`](.github/workflows/test.yml) | PR i push | strażnicy (tylko PR) i testy z `compose.dev.yml` |
 | [`build.yml`](.github/workflows/build.yml) | PR: sam build; push na gałąź domyślną: build i publikacja | jeden obraz na wywołanie |
-| [`version.yml`](.github/workflows/version.yml) | tylko push | wydanie `vX.Y.Z` z pliku wersji |
 | [`actions/guards`](actions/guards) | krok w jobie, tylko PR | cztery kontrole zmienionych plików |
 | [`actions/route`](actions/route) | krok w jobie | czy przebieg może publikować |
 
@@ -40,21 +39,9 @@ jobs:
       contents: read
       packages: write
       pull-requests: read
-  version:
-    needs: build
-    uses: klima-kar/platform-ci/.github/workflows/version.yml@main
-    with:
-      version-file: pyproject.toml
-      version-pattern: '^version\s*=\s*"([^"]+)"'
-      images: ${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}
-      trusted: ${{ needs.build.outputs.trusted }}
-      runs-on: ${{ needs.build.outputs.runs-on }}
-    permissions:
-      contents: write
-      packages: write
 ```
 
-Na PR zajmuje to dwa joby runnera (`test`, potem `build` albo jego pominięcie w kilka sekund), na pushu cztery (`test`, `route`, `build`, `version`). Drugi obraz: kolejny job `build-<wariant>` z `image`/`dockerfile`/`target` i oba obrazy w `images` oddzielone spacją. Repo bez obrazu: sam job `test` albo krok `actions/guards` we własnym jobie.
+Na PR zajmuje to dwa joby runnera (`test`, potem `build` albo jego pominięcie w kilka sekund), na pushu trzy (`test`, `route`, `build`). Drugi obraz: kolejny job `build-<wariant>` z `image`/`dockerfile`/`target`. Repo bez obrazu: sam job `test` albo krok `actions/guards` we własnym jobie.
 
 **Runner:** wejście `runs-on` (JSON, np. `'["self-hosted","linux"]'`) jest opcjonalne. Puste = zmienna repo projektu `CI_RUNS_ON`, a bez niej `"ubuntu-latest"`. Zmiana runnera projektu to zmiana jednej zmiennej, bez edycji workflowu. Repo publiczne przyjmujące PR z forków nie powinno kierować ich na runnery self-hosted.
 
@@ -73,23 +60,15 @@ Wejścia: `compose-file` (domyślnie `compose.dev.yml`), `docs-paths` (domyślni
 
 Wejścia: `context` (`.`), `dockerfile` (`Dockerfile`), `target` (pusty = ostatni etap), `image` (domyślnie `ghcr.io/<owner>/<repo>`), `paths` (puste = zawsze buduj), `every-push` (`true`), `cache-scope` (domyślnie z nazwy obrazu), `prune-keep` (`10`), `runs-on`. Uprawnienia wywołującego: `contents: read`, `packages: write`, `pull-requests: read` (GitHub sprawdza je także dla przebiegu, który nic nie publikuje).
 
-Wyniki: `image`, `digest` (`sha256:…`, pusty, gdy nic nie opublikowano), `trusted` (`'true'`/`'false'`), `runs-on` (runner budowy — dla `version.yml`).
+Wyniki: `image`, `digest` (`sha256:…`, pusty, gdy nic nie opublikowano), `trusted` (`'true'`/`'false'`), `runs-on` (runner budowy).
 
 - **Publikacja tylko na pushu na gałąź domyślną:** tag `sha-<commit>`, artefakt digestu i retencja GHCR. Każde inne zdarzenie (PR, push na inną gałąź, ręczne uruchomienie) = sam build bez logowania do GHCR. Na harmonogramie (`schedule`) job budowy jest pomijany i nie zajmuje runnera: nocny przebieg wywołującego nie buduje obrazów.
 - **`paths` na PR:** gdy żaden zmieniony plik PR (lista z API, z poprzednią nazwą przy zmianie nazwy) nie pasuje, obraz nie jest budowany, a job kończy się na zielono. Brak listy, błąd API albo ≥ 3000 ścieżek = build.
-- **`paths` na pushu:** push zawsze buduje; przy `every-push: false` wzorce sprawdzają zakres pushu (`before...sha` z API). Nieznany lub zerowy `before`, błąd porównania, push nie fast-forward albo ≥ 300 ścieżek = build. `version.yml` po pominiętym buildzie niczego nie wydaje.
+- **`paths` na pushu:** push zawsze buduje; przy `every-push: false` wzorce sprawdzają zakres pushu (`before...sha` z API). Nieznany lub zerowy `before`, błąd porównania, push nie fast-forward albo ≥ 300 ścieżek = build.
 - **Joby:** PR to jeden job (`route` pominięty). Na pushu na gałąź domyślną job `route` ([`actions/route`](actions/route)) decyduje o zaufaniu: zaufany build zostaje na runnerze projektu, niezaufany na runnerze self-hosted idzie na `ubuntu-latest`. „Re-run failed jobs” przez kogoś spoza właściciela i pierwotnego autora zatrzymuje się przed poświadczeniami.
 - **Cache:** na runnerach GitHuba cache GHA w zakresie `cache-scope` (dwa obrazy z jednego repo nie nadpisują sobie cache); na self-hosted lokalny BuildKit demona. Poświadczenia GHCR na self-hosted tylko w `DOCKER_CONFIG` joba.
 - **Artefakt digestu:** `image-digest-<obraz>-sha256-<hex>` z plikiem `image-digest.txt` (`<image>@sha256:<hex>`), retencja 90 dni.
-- **Retencja GHCR (`prune-keep`, `0` = wyłączona):** po pushu zostaje N najnowszych wersji z tagiem, właśnie zbudowany digest i każde wydanie (`X.Y.Z`); starsze wersje z tagiem i bez tagu starsze niż 24 h są usuwane. N musi pokryć buildy od ostatniego wdrożenia. Pakiety publiczne są pomijane. Błąd API (np. 403 bez roli *Admin* w *Package settings → Manage Actions access*) to tylko ostrzeżenie.
-
-## `version.yml`
-
-Wejścia: `version-file`, `version-pattern` (regex Pythona z jedną grupą, tryb wieloliniowy), `images` (`<image>@sha256:<hex>` oddzielone spacją lub nową linią), `trusted`, `runs-on`. Wyniki: `version`, `tag`, `released`. Job działa tylko na pushu (na PR nie zajmuje runnera); wywołujący potrzebuje `concurrency` na gałąź.
-
-- Wersja ma postać `X.Y.Z`. Brak taga `vX.Y.Z` → przy `trusted == 'true'` na pushu na gałąź domyślną dopina `:X.Y.Z` do każdego digestu (`imagetools create`), potem zakłada tag adnotowany przez API; bez zaufania tylko uwaga.
-- Tag na tym commicie → nic. Tag na innym commicie → nic, jeśli to przodek, a ten commit nie zmienił wersji; inaczej błąd („podbij wersję”).
-- `images` z samymi `<image>@` (build pominięty przez `paths`) → nic do wydania; część obrazów bez digestu → błąd.
+- **Retencja GHCR (`prune-keep`, `0` = wyłączona):** po pushu zostaje N najnowszych wersji z tagiem, właśnie zbudowany digest i każdy obraz z tagiem `X.Y.Z` (dawne wydania); starsze wersje z tagiem i bez tagu starsze niż 24 h są usuwane. N musi pokryć buildy od ostatniego wdrożenia. Pakiety publiczne są pomijane. Błąd API (np. 403 bez roli *Admin* w *Package settings → Manage Actions access*) to tylko ostrzeżenie.
 
 ## `actions/route`
 
