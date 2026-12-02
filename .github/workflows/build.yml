@@ -49,10 +49,10 @@ on:
         description: sha256:<hex> of the published image; empty when nothing was published
         value: ${{ jobs.build.outputs.digest }}
       trusted:
-        description: "'true' only for an owner push/run or a PR merge on the default branch (actions/route); input of version.yml"
+        description: "'true' only for an owner push/run or a PR merge on the default branch (actions/route)"
         value: ${{ jobs.route.outputs.trusted || 'false' }}
       runs-on:
-        description: the runner (JSON) the build ran on - pass it to version.yml
+        description: the runner (JSON) the build ran on
         value: ${{ jobs.build.outputs.runs-on }}
 permissions:
   contents: read
