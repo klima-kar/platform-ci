@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -uo pipefail
+# WHY: a git hook exports GIT_DIR and GIT_INDEX_FILE; inherited, git here would act on the hook's repository.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars 2>/dev/null) 2>/dev/null || true
 
 usage() {
   cat <<'EOF'

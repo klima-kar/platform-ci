@@ -410,7 +410,16 @@ def self_test() -> int:
     return 0
 
 
+def drop_git_hook_env() -> None:
+    # WHY: a git hook exports GIT_DIR and GIT_INDEX_FILE; inherited, every git call here, also the self-tests'
+    # `git init` in a temporary directory, would act on the repository that runs the hook.
+    names = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True).stdout.split()
+    for name in names:
+        os.environ.pop(name, None)
+
+
 def main(argv: list[str] | None = None) -> int:
+    drop_git_hook_env()
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("repo", nargs="?", default=".", help="repository directory (default: .)")
     parser.add_argument("--base", help="base commit/branch of the change (PR base); without it: report only")
