@@ -11,7 +11,8 @@ Config (optional) .github/docs-budget.json: max_bytes, exclude / extra_exclude, 
 extra_forbidden_patterns (exclude and forbidden_patterns replace the defaults, extra_* add to them), allow_names
 (file names or globs that may use a forbidden name), baseline_file (default .docs-baseline.json). Globs as in
 gate_files.py: `*` and `?` within a path segment, `**` across segments; a pattern without `/` matches a name at any
-depth; a pattern also matches everything below a directory it names.
+depth; a pattern also matches everything below a directory it names, except one ending in .md (no trailing /),
+which names a file and matches only that path (so allow_names `README.md` does not cover `README.md/x.md`).
 
 "Who touches, fixes": with --base, sizes count only for files the change touches and names only for files it adds;
 the rest are notices. Without --base the whole tree counts (local runs, pre-commit, push).
@@ -48,7 +49,9 @@ SUFFIXES = (".md",)
 
 
 def glob_to_regex(pattern: str, ignore_case: bool = False) -> re.Pattern[str]:
-    pattern = pattern.strip().rstrip("/")
+    pattern = pattern.strip()
+    file_only = pattern.lower().endswith(SUFFIXES)
+    pattern = pattern.rstrip("/")
     anchored = "/" in pattern
     pattern = pattern.lstrip("/")
     out, i = "", 0
@@ -63,7 +66,8 @@ def glob_to_regex(pattern: str, ignore_case: bool = False) -> re.Pattern[str]:
             out, i = out + "[^/]", i + 1
         else:
             out, i = out + re.escape(pattern[i]), i + 1
-    return re.compile(("^" if anchored else "^(?:.*/)?") + out + "(?:/.*)?$", re.I if ignore_case else 0)
+    below = "" if file_only else "(?:/.*)?"
+    return re.compile(("^" if anchored else "^(?:.*/)?") + out + below + "$", re.I if ignore_case else 0)
 
 
 class Config:
@@ -294,6 +298,9 @@ def self_test() -> int:
         ("stale entry, file under the budget", frozen, {"docs/old.md": "y" * 100}, 1, "stale entry docs/old.md"),
         ("stale entry, file gone", {DEFAULT_BASELINE: json.dumps({"docs/gone.md": 20_000})}, {"README.md": "x"}, 1,
          "stale entry docs/gone.md (the file is gone"),
+        ("allow_names file under a directory of its name",
+         {CONFIG_FILE: json.dumps({"extra_forbidden_patterns": ["*.md"], "allow_names": ["README.md"]})},
+         {"docs/README.md/notes.md": "# n\n"}, 1, "docs/README.md/notes.md: ephemeral doc name"),
     ]
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
