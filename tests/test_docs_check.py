@@ -47,10 +47,18 @@ class ConfigTest(unittest.TestCase):
         allowed = docs_check.Config({"allow_names": ["HISTORY.md"], "extra_forbidden_patterns": ["NOTES.md"]})
         self.assertIsNone(allowed.forbidden_pattern("HISTORY.md"))
         self.assertEqual(allowed.forbidden_pattern("NOTES.md"), "NOTES.md")
+        catch_all = docs_check.Config({"extra_forbidden_patterns": ["*.md"],
+                                       "allow_names": ["README.md", "/AGENTS.md", "keep/"]})
+        for path, expected in (("README.md", None), ("docs/README.md", None), ("AGENTS.md", None),
+                               ("keep/x.md", None), ("docs/README.md/notes.md", "*.md"),
+                               ("AGENTS.md/x.md", "*.md"), ("docs/AGENTS.md", "*.md")):
+            with self.subTest(path=path):
+                self.assertEqual(catch_all.forbidden_pattern(path), expected)
         replaced = docs_check.Config({"forbidden_patterns": ["X.md"], "exclude": [], "extra_exclude": ["gen/"]})
         self.assertIsNone(replaced.forbidden_pattern("SPEC.md"))
         self.assertTrue(replaced.in_scope("CHANGELOG.md"))
         self.assertFalse(replaced.in_scope("gen/a.md"))
+        self.assertTrue(docs_check.Config().in_scope("CHANGELOG.md/notes.md"))
 
 
 class Repo:
