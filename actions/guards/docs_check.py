@@ -69,7 +69,7 @@ DEFAULT_FORBIDDEN = [
     "**/deploy/**/*.md", "**/archive/**", "**/ops-log/**", "**/findings/**", "**/reports/**", "**/research/**"]
 DEFAULT_PROSE = [
     (r"^#{1,6}\s+(?:Project\s+)?(?:Status|Changelog|Change\s*log|Known\s+gaps|Pending|Migration\s+(?:status|steps)"
-     r"|Already\s+applied|History)\b\s*(?:$|[^\w\s]|\d|as\s+of\b)"),
+     r"|Already\s+applied|History)\b(?:(?:\s+#+)?\s*$|\s*:|\s*\(?\d{4}-\d{2}-\d{2}\b|\s+as\s+of\b)"),
     (r"\b(?:Stan\s+na|Status\s+as\s+of|Changed\s+by\s+the\s+owner|Learned\s+driving\b[^.\n]*)\s*[:(]?\s*"
      r"\d{4}-\d{2}-\d{2}\b"),
     r"\bnot\s+built\s+yet\b",
@@ -83,7 +83,9 @@ INLINE_CODE = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
 LINK = re.compile(r"!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\]\(\s*(<[^<>\n]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)"
                   r"(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)")
 SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
-ATX = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+ATX = re.compile(r"^(?:[ \t]*>)*(?:[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)*[ \t]{0,3}#{1,6}"
+                 r"(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+ESCAPED = re.compile(r"\\([!-/:-@\[-`{-~])")
 SETEXT = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 HTML_ID = re.compile(r"""\b(?:id|name)\s*=\s*["']([^"']+)["']""", re.I)
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -196,7 +198,7 @@ def load_config(repo: Path) -> Config:
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
     result = subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *args],
-                            capture_output=True, text=True, check=False)
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     if check and result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {result.stderr.strip()}")
     return result.stdout
@@ -351,7 +353,7 @@ def link_findings(repo: Path, rel: str, lines: list[str], known: set[str], cache
             if not raw or SCHEME.match(raw) or raw.startswith("//") or any(c in raw for c in "<>{}"):
                 continue
             path, _, anchor = raw.partition("#")
-            path = unquote(path.split("?", 1)[0])
+            path = unquote(ESCAPED.sub(r"\1", path.split("?", 1)[0]))
             if path.startswith("/"):
                 target = posixpath.normpath(path.lstrip("/") or ".")
             elif path:
@@ -363,7 +365,7 @@ def link_findings(repo: Path, rel: str, lines: list[str], known: set[str], cache
             if target != "." and target not in known:
                 out.append((number, f"broken link {m.group(1)}: {target} does not exist"))
                 continue
-            anchor = unquote(anchor)
+            anchor = unquote(ESCAPED.sub(r"\1", anchor))
             if not anchor or LINE_ANCHOR.match(anchor) or not target.lower().endswith(SUFFIXES) \
                     or not (repo / target).is_file():
                 continue
