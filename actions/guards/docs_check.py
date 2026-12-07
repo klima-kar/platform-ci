@@ -83,8 +83,8 @@ INLINE_CODE = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
 LINK = re.compile(r"!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\]\(\s*(<[^<>\n]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)"
                   r"(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)")
 SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
-ATX = re.compile(r"^(?:[ \t]*>)*(?:[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)*[ \t]{0,3}#{1,6}"
-                 r"(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+CONTAINER_MARKER = re.compile(r"^[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]+)")
+ATX = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 ESCAPED = re.compile(r"\\([!-/:-@\[-`{-~])")
 SETEXT = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 HTML_ID = re.compile(r"""\b(?:id|name)\s*=\s*["']([^"']+)["']""", re.I)
@@ -303,6 +303,12 @@ def prose_mask(lines: list[str]) -> list[bool]:
     return mask
 
 
+def strip_container_prefix(line: str) -> str:
+    while match := CONTAINER_MARKER.match(line):
+        line = line[match.end():]
+    return line
+
+
 def slug(text: str) -> str:
     return "".join("-" if ch == " " else ch for ch in text.strip().lower()
                    if ch in " -_" or unicodedata.category(ch)[0] in "LNM")
@@ -318,9 +324,9 @@ def anchors(lines: list[str]) -> set[str]:
             previous = ""
             continue
         found.update(v.lower() for v in HTML_ID.findall(line))
-        atx = ATX.match(line)
+        atx = ATX.match(strip_container_prefix(line))
         text = (atx.group(1) or "") if atx else None
-        if text is None and previous.strip() and SETEXT.match(line) and not ATX.match(previous):
+        if text is None and previous.strip() and SETEXT.match(line) and not ATX.match(strip_container_prefix(previous)):
             text = previous.strip()
         previous = line
         if text is None:
