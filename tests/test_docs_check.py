@@ -303,12 +303,15 @@ class ProseTest(unittest.TestCase):
             self.repo.write(".github/docs-budget.json", json.dumps(config))
         self.repo.write("docs/a.md", text)
         code, out = self.repo.check("--mode", "enforce")
+        self.assertIn(code, (0, 1), out)
         return out if code == 1 else ""
 
     def test_catches(self):
         for text in ("## Status\n", "### Project status: draft\n", "# Changelog\n", "## Change log\n",
                      "## Known gaps\n", "## Pending (2026-01-02)\n", "## Migration steps\n",
                      "## Already applied\n", "## History\n", "## Status as of 2026-01-02\n",
+                     "## Status (2026-10-14)\n", "## Status 2026-10-14\n", "## Status ##\n", "## History: v1\n",
+                     "## Status as of last week\n",
                      "Stan na 2026-10-18: ok\n", "Status as of 2026-01-02 all green\n",
                      "Changed by the owner 2026-03-04\n", "Learned driving Flow from 2026-11-13 to 2026-11-24\n",
                      "The exporter is not built yet.\n", "See SPEC §4.\n", "RECON§12 says\n",
@@ -321,7 +324,8 @@ class ProseTest(unittest.TestCase):
                      "Status: `GET /status`\n", "Stan naprawy 2026-01-02\n", "History of Thylea\n",
                      "`not built yet` is a phrase the guard rejects\n", "Specs §4 of the standard\n",
                      "```md\n## Status\nnot built yet\n```\n", "~~~~\n## History\n~~~\nstill code\n~~~~\n",
-                     "> ```\n> ## Status\n> ```\n", "#Status\n"):
+                     "> ```\n> ## Status\n> ```\n", "#Status\n", "## Status 404\n", "## Status-line\n",
+                     "## Status (HTTP)\n", "## History & credits\n", "## Status 2026\n", "## Pending-jobs\n"):
             with self.subTest(text=text):
                 self.assertEqual(self.found(text), "")
 
@@ -356,6 +360,17 @@ class ProseTest(unittest.TestCase):
         self.repo.write("docs/new.md", "# N\n\n## Status\n")
         self.assertIn("docs/new.md:3: history/status prose", self.repo.check("--base", "main")[1])
 
+    def test_non_utf8_markdown_in_the_diff(self):
+        (self.repo.root / "docs").mkdir()
+        (self.repo.root / "docs/latin.md").write_bytes(b"# Caf\xe9\n")
+        self.repo.commit().git("switch", "-q", "-c", "pr")
+        (self.repo.root / "docs/latin.md").write_bytes(b"# Caf\xe9\n\n## Status\n\nza\xbf\xf3\xb3\xe6\n")
+        self.repo.commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("Traceback", out)
+        self.assertIn("docs/latin.md:3: history/status prose", out)
+
     def test_github_annotation_has_the_line(self):
         self.repo.write("docs/a.md", "# A\n## Status\n")
         code, out = self.repo.check("--github", "--mode", "enforce")
@@ -370,6 +385,8 @@ class LinkTest(unittest.TestCase):
         self.repo.write("docs/b.md", "# Zażółć gęślą jaźń\n\n## Setup & run (v2)\n\n## Setup & run (v2)\n\n"
                         "Title\n=====\n\n## `code` and [link](x.md)\n\n```\n## Fenced\n```\n\n"
                         '<a id="custom"></a>\n')
+        self.repo.write("docs/quoted.md", "> ## Quoted\n\n- ## Listed\n\n1. ## Numbered\n\n> - ## Both\n")
+        self.repo.write("docs/a_b.md")
         self.repo.write("src/app.py", "x = 1\n").write("img/logo.png", "png").write("docs/x.md")
 
     def tearDown(self):
@@ -380,6 +397,7 @@ class LinkTest(unittest.TestCase):
             self.repo.write(".github/docs-budget.json", json.dumps(config))
         self.repo.write("docs/a.md", text)
         code, out = self.repo.check("--mode", "enforce")
+        self.assertIn(code, (0, 1), out)
         return out if code == 1 else ""
 
     def test_valid_links(self):
@@ -392,7 +410,9 @@ class LinkTest(unittest.TestCase):
                      "# Here\n[self](#here)", "[root](/)", "[w](https://example.com/x.md)", "[m](mailto:a@b.c)",
                      "[t](tel:123)", "[t3](t3-thread://abc)", "[c](conversation://x)",
                      "![d](data:image/png;base64,AAAA)", "[n](<Name>.md)", "[n]({slug}.md)", "[up](../../other/x.md)",
-                     "`[x](missing.md)`", "```\n[x](missing.md)\n```", "[x][ref]", "[]()"):
+                     "`[x](missing.md)`", "```\n[x](missing.md)\n```", "[x][ref]", "[]()",
+                     "[q](quoted.md#quoted)", "[l](quoted.md#listed)", "[n](quoted.md#numbered)",
+                     "[b](quoted.md#both)", "[e](a\\_b.md)", "[e](a\\_b.md#top)"):
             with self.subTest(text=text):
                 self.assertEqual(self.broken(text + "\n"), "")
 
@@ -403,7 +423,10 @@ class LinkTest(unittest.TestCase):
                                ("[x](b.md#fenced)", "broken anchor b.md#fenced: no heading #fenced in docs/b.md"),
                                ("[x](b.md#setup--run-v2-2)", "no heading #setup--run-v2-2"),
                                ("# A\n[x](#b)", "docs/a.md:2: broken anchor #b: no heading #b in docs/a.md"),
-                               ("[x](B.md)", "docs/B.md does not exist")):
+                               ("[x](B.md)", "docs/B.md does not exist"),
+                               ("[x](a\\b.md)", "docs/a\\b.md does not exist"),
+                               ("[x](a\\_c.md)", "docs/a_c.md does not exist"),
+                               ("[x](quoted.md#nothing)", "no heading #nothing in docs/quoted.md")):
             with self.subTest(text=text):
                 self.assertIn(fragment, self.broken(text + "\n"))
 
