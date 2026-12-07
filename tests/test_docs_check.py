@@ -27,10 +27,11 @@ BIG = "x" * 15_001
 class ConfigTest(unittest.TestCase):
     def test_scope(self):
         config = docs_check.Config()
-        for path, expected in (("README.md", True), ("docs/a.MD", True), ("a.txt", False), ("CHANGELOG.md", False),
-                               ("pkg/CHANGELOG.md", False), ("content/s1.md", False), ("tests/golden/a.md", False),
+        for path, expected in (("README.md", True), ("docs/a.MD", True), ("a.txt", False), ("CHANGELOG.md", True),
+                               ("pkg/CHANGELOG.md", True), ("content/s1.md", False), ("tests/golden/a.md", False),
                                ("game/rules/srd-5/a.md", False), ("app/posnet/docs/x.md", False),
-                               ("node_modules/x/README.md", False), ("contents.md", True)):
+                               ("node_modules/x/README.md", False), ("contents.md", True),
+                               ("wiki/templates/NPC.md", False), (".github/ISSUE_TEMPLATE/bug-report.md", False)):
             with self.subTest(path=path):
                 self.assertEqual(config.in_scope(path), expected)
 
@@ -41,7 +42,15 @@ class ConfigTest(unittest.TestCase):
                                ("x/audit_report.md", "*_REPORT.md"), ("RECON.md", "RECON.md"), ("STATE.md", "STATE.md"),
                                ("HISTORY.md", "HISTORY.md"), ("deploy/unraid.md", "**/deploy/**/*.md"),
                                ("app/deploy/x/y.md", "**/deploy/**/*.md"), ("README.md", None), ("PLANS.md", None),
-                               ("docs/planning.md", None), ("deployment.md", None)):
+                               ("docs/planning.md", None), ("deployment.md", None), ("CHANGELOG.md", "CHANGELOG.md"),
+                               ("pkg/changes.md", "CHANGES.md"), ("STATUS.md", "STATUS.md"),
+                               ("docs/wdrozenie.md", "WDROZENIE.md"), ("x/migration-plan.md", "*-plan.md"),
+                               ("PLAN-v2.md", "PLAN-*.md"), ("audit-report.md", "*-report.md"),
+                               ("sync-log.md", "*-log.md"), ("changes-2026.md", "changes-*.md"),
+                               ("db-state.md", "*-state.md"), ("release-notes-v2.md", "*-notes-*.md"),
+                               ("docs/archive/old.md", "**/archive/**"), ("ops-log/x.md", "**/ops-log/**"),
+                               ("research/a/b.md", "**/research/**"), ("docs/blog.md", None), ("changelogs.md", None),
+                               ("notes-index.md", None), ("statement.md", None), ("Historia Thylei.md", None)):
             with self.subTest(path=path):
                 self.assertEqual(config.forbidden_pattern(path), expected)
         allowed = docs_check.Config({"allow_names": ["HISTORY.md"], "extra_forbidden_patterns": ["NOTES.md"]})
@@ -50,7 +59,7 @@ class ConfigTest(unittest.TestCase):
         catch_all = docs_check.Config({"extra_forbidden_patterns": ["*.md"],
                                        "allow_names": ["README.md", "/AGENTS.md", "keep/"]})
         for path, expected in (("README.md", None), ("docs/README.md", None), ("AGENTS.md", None),
-                               ("keep/x.md", None), ("docs/README.md/notes.md", "*.md"),
+                               ("keep/x.md", None), ("docs/README.md/x.md", "*.md"),
                                ("AGENTS.md/x.md", "*.md"), ("docs/AGENTS.md", "*.md")):
             with self.subTest(path=path):
                 self.assertEqual(catch_all.forbidden_pattern(path), expected)
@@ -153,7 +162,8 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(self.repo.check("--base", "main", "--mode", "enforce")[0], 1)
 
     def test_excluded_and_allowed(self):
-        self.repo.write(".github/docs-budget.json", json.dumps({"allow_names": ["HISTORY.md"], "max_bytes": 100}))
+        self.repo.write(".github/docs-budget.json", json.dumps({"allow_names": ["HISTORY.md", "CHANGELOG.md"],
+                                                                "extra_exclude": ["CHANGELOG.md"], "max_bytes": 100}))
         self.pr().write("CHANGELOG.md", BIG).write("HISTORY.md").write("content/session.md", BIG).commit()
         code, out = self.repo.check("--base", "main", "--mode", "enforce")
         self.assertEqual(code, 0, out)
@@ -223,6 +233,194 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("fetch-depth: 0", out)
         self.assertEqual(self.repo.check("--base", "0" * 40, "--mode", "enforce")[0], 2)
+
+    def test_excluded_dir_does_not_hide_forbidden_names(self):
+        self.repo.write(".github/docs-budget.json", json.dumps({"extra_exclude": ["campaign/"]}))
+        self.pr().write("build/STATE.md").write("campaign/x-notes.md").write("content/archive/a.md").commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+        for rel in ("build/STATE.md", "campaign/x-notes.md", "content/archive/a.md"):
+            self.assertIn(f"{rel}: ephemeral doc name", out)
+
+    def test_ignored_dirs_and_allow_names(self):
+        self.repo.write(".github/docs-budget.json", json.dumps({"allow_names": ["content/", "/CHANGELOG.md"]}))
+        self.pr().write("node_modules/x/CHANGELOG.md").write("vendor/TODO.md")
+        self.repo.write(".github/ISSUE_TEMPLATE/bug-report.md")
+        self.repo.write("content/s1-notes.md").write("CHANGELOG.md").commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 0, out)
+        self.repo.write("pkg/CHANGELOG.md").commit()
+        self.assertIn("pkg/CHANGELOG.md: ephemeral doc name (CHANGELOG.md)", self.repo.check("--base", "main")[1])
+
+    def test_non_markdown_under_forbidden_dirs_is_ignored(self):
+        self.pr().write("reports/views.py", "x = 1\n").write("archive/data.json", "{}").commit()
+        self.assertEqual(self.repo.check("--base", "main", "--mode", "enforce")[0], 0)
+
+
+class TotalBudgetTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Repo(Path(self.tmp.name) / "r")
+        self.repo.write(".github/docs-budget.json", json.dumps({"max_total_bytes": 100}))
+        self.repo.write("a.md", "x" * 50).write("content/big.md", BIG)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_split_files_exceed_the_total(self):
+        self.repo.commit().git("switch", "-q", "-c", "pr")
+        self.repo.write("b.md", "x" * 30).write("c.md", "x" * 30).commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("all in-scope .md files: 110 B > max_total_bytes 100 B (3 files)", out)
+        self.assertIn("(3 files, 110 B / 100 B;", out)
+
+    def test_total_is_a_notice_when_no_doc_is_touched(self):
+        self.repo.write("b.md", "x" * 60).commit().git("switch", "-q", "-c", "pr")
+        self.repo.write("src.py", "x = 1\n").commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 0, out)
+        self.assertIn("notice: all in-scope .md files: 110 B", out)
+        self.assertEqual(self.repo.check("--mode", "enforce")[0], 1)
+
+    def test_within_total(self):
+        self.repo.commit()
+        code, out = self.repo.check("--mode", "enforce")
+        self.assertEqual(code, 0, out)
+        self.assertIn("docs-budget: ok (1 files, 50 B / 100 B;", out)
+
+
+class ProseTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Repo(Path(self.tmp.name) / "r")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def found(self, text: str, config: dict | None = None) -> str:
+        if config is not None:
+            self.repo.write(".github/docs-budget.json", json.dumps(config))
+        self.repo.write("docs/a.md", text)
+        code, out = self.repo.check("--mode", "enforce")
+        return out if code == 1 else ""
+
+    def test_catches(self):
+        for text in ("## Status\n", "### Project status: draft\n", "# Changelog\n", "## Change log\n",
+                     "## Known gaps\n", "## Pending (2026-01-02)\n", "## Migration steps\n",
+                     "## Already applied\n", "## History\n", "## Status as of 2026-01-02\n",
+                     "Stan na 2026-10-18: ok\n", "Status as of 2026-01-02 all green\n",
+                     "Changed by the owner 2026-03-04\n", "Learned driving Flow from 2026-11-13 to 2026-11-24\n",
+                     "The exporter is not built yet.\n", "See SPEC §4.\n", "RECON§12 says\n",
+                     "Run git show abc1234:docs/DECISIONS.md\n"):
+            with self.subTest(text=text):
+                self.assertIn("docs/a.md:1: history/status prose", self.found(text))
+
+    def test_legitimate_docs_pass(self):
+        for text in ("## History supplies what the blacklist needs\n", "## Status codes\n", "## Pending jobs queue\n",
+                     "Status: `GET /status`\n", "Stan naprawy 2026-01-02\n", "History of Thylea\n",
+                     "`not built yet` is a phrase the guard rejects\n", "Specs §4 of the standard\n",
+                     "```md\n## Status\nnot built yet\n```\n", "~~~~\n## History\n~~~\nstill code\n~~~~\n",
+                     "> ```\n> ## Status\n> ```\n", "#Status\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.found(text), "")
+
+    def test_config(self):
+        self.assertEqual(self.found("## Status\n", {"prose_check": False}), "")
+        self.assertEqual(self.found("## Status\n", {"prose_exclude": ["docs/"]}), "")
+        self.assertIn('history/status prose "As we did last week"',
+                      self.found("As we did last week\n", {"extra_prose_patterns": [r"\bas we did last \w+"]}))
+        self.repo.write(".github/docs-budget.json", '{"extra_prose_patterns": ["("]}')
+        self.assertEqual(self.repo.check()[0], 2)
+        self.repo.write(".github/docs-budget.json", '{"prose_check": "no"}')
+        self.assertEqual(self.repo.check()[0], 2)
+
+    def test_excluded_paths_are_not_read(self):
+        self.repo.write("content/s1.md", "## History\n").write("node_modules/x/README.md", "## Status\n")
+        self.assertEqual(self.repo.check("--mode", "enforce")[0], 0)
+
+    def test_base_mode_checks_added_lines_only(self):
+        self.repo.write("docs/a.md", "# A\n\n## History\n\n```\n").commit().git("switch", "-q", "-c", "pr")
+        self.repo.write("docs/a.md", "# A\n\n## History\n\n```\n## Status\n```\n\nnew line\n").commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 0, out)
+        self.repo.write("docs/a.md", "# A\n\n## History\n\n```\n## Status\n```\n\n## Known gaps\n").commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("docs/a.md:9: history/status prose", out)
+        self.assertNotIn("docs/a.md:3:", out)
+        self.assertNotIn("docs/a.md:6:", out)
+
+    def test_base_mode_untracked_file_counts_every_line(self):
+        self.repo.write("README.md").commit().git("switch", "-q", "-c", "pr")
+        self.repo.write("docs/new.md", "# N\n\n## Status\n")
+        self.assertIn("docs/new.md:3: history/status prose", self.repo.check("--base", "main")[1])
+
+    def test_github_annotation_has_the_line(self):
+        self.repo.write("docs/a.md", "# A\n## Status\n")
+        code, out = self.repo.check("--github", "--mode", "enforce")
+        self.assertEqual(code, 1)
+        self.assertIn("::error file=docs/a.md,line=2,title=docs-budget::docs/a.md:2: history/status prose", out)
+
+
+class LinkTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Repo(Path(self.tmp.name) / "r")
+        self.repo.write("docs/b.md", "# Zażółć gęślą jaźń\n\n## Setup & run (v2)\n\n## Setup & run (v2)\n\n"
+                        "Title\n=====\n\n## `code` and [link](x.md)\n\n```\n## Fenced\n```\n\n"
+                        '<a id="custom"></a>\n')
+        self.repo.write("src/app.py", "x = 1\n").write("img/logo.png", "png").write("docs/x.md")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def broken(self, text: str, config: dict | None = None) -> str:
+        if config is not None:
+            self.repo.write(".github/docs-budget.json", json.dumps(config))
+        self.repo.write("docs/a.md", text)
+        code, out = self.repo.check("--mode", "enforce")
+        return out if code == 1 else ""
+
+    def test_valid_links(self):
+        for text in ("[b](b.md)", "[b](./b.md)", "[src](../src/)", "[src](../src)", "[app](/src/app.py)",
+                     "[app](../src/app.py#L3-L5)", "![logo](../img/logo.png)", '[b](b.md "Title")',
+                     "[b](<b.md>)", "[b](b.md?plain=1)", "[b](b.md#zażółć-gęślą-jaźń)",
+                     "[b](b.md#za%C5%BC%C3%B3%C5%82%C4%87-g%C4%99%C5%9Bl%C4%85-ja%C5%BA%C5%84)",
+                     "[b](b.md#setup--run-v2)", "[b](b.md#setup--run-v2-1)", "[b](b.md#title)",
+                     "[b](b.md#code-and-link)", "[b](b.md#custom)", "[b](b.md#Setup--Run-v2)", "[top](#top)",
+                     "# Here\n[self](#here)", "[root](/)", "[w](https://example.com/x.md)", "[m](mailto:a@b.c)",
+                     "[t](tel:123)", "[t3](t3-thread://abc)", "[c](conversation://x)",
+                     "![d](data:image/png;base64,AAAA)", "[n](<Name>.md)", "[n]({slug}.md)", "[up](../../other/x.md)",
+                     "`[x](missing.md)`", "```\n[x](missing.md)\n```", "[x][ref]", "[]()"):
+            with self.subTest(text=text):
+                self.assertEqual(self.broken(text + "\n"), "")
+
+    def test_broken_links(self):
+        for text, fragment in (("[x](missing.md)", "broken link missing.md: docs/missing.md does not exist"),
+                               ("[x](/missing/)", "broken link /missing/: missing does not exist"),
+                               ("![x](../img/none.png)", "broken link ../img/none.png: img/none.png"),
+                               ("[x](b.md#fenced)", "broken anchor b.md#fenced: no heading #fenced in docs/b.md"),
+                               ("[x](b.md#setup--run-v2-2)", "no heading #setup--run-v2-2"),
+                               ("# A\n[x](#b)", "docs/a.md:2: broken anchor #b: no heading #b in docs/a.md"),
+                               ("[x](B.md)", "docs/B.md does not exist")):
+            with self.subTest(text=text):
+                self.assertIn(fragment, self.broken(text + "\n"))
+
+    def test_config(self):
+        self.assertEqual(self.broken("[x](missing.md)\n", {"link_check": False}), "")
+        self.assertEqual(self.broken("[x](missing.md)\n", {"link_exclude": ["docs/a.md"]}), "")
+        self.assertEqual(self.broken("[x](missing.md)\n", {"extra_exclude": ["docs/"]}), "")
+
+    def test_base_mode_checks_touched_files_only(self):
+        self.repo.write("docs/old.md", "[x](missing.md)\n").commit().git("switch", "-q", "-c", "pr")
+        self.repo.write("docs/new.md", "[x](old.md)\n").commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 0, out)
+        self.repo.write("docs/old.md", "[x](missing.md)\n\nmore\n").commit()
+        code, out = self.repo.check("--base", "main", "--mode", "enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("docs/old.md:1: broken link missing.md", out)
 
     def test_self_test(self):
         result = subprocess.run([sys.executable, str(SCRIPT), "--self-test"], env=ENV, capture_output=True, text=True,
