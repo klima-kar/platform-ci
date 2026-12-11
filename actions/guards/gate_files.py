@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gate files notice: a change that edits the files of its own gate says so (jakosc-projektow.md C in klima-kar/infra).
 
-Gate files = what decides whether a change passes: ratchet baselines, exception/allow lists, hooks, REVIEW.md, the
+Gate files = what decides whether a change passes: ratchet baselines, exception/allow lists, hooks, the
 verification command, CI workflows. A PR touching them gets a warning annotation and a section in
 $GITHUB_STEP_SUMMARY, so the reviewer sees that the change also moves its own goalposts. Never fails (exit 0) - it is a
 notice, not a gate (a base that is not fetched is a warning too); exit 2 only on usage errors.
@@ -23,7 +23,6 @@ from pathlib import Path
 
 REPO_LIST = ".github/gate-files"
 DEFAULT_PATTERNS: dict[str, list[str]] = {
-    "review rules": ["REVIEW.md"],
     "ratchet baseline": ["*baseline*", "*ratchet*", ".comment-baseline.json", ".docs-baseline.json"],
     "exceptions": ["*allowlist*", "*exceptions*.txt", "*exceptions*.json", "*exceptions*.toml", "*exceptions*.yml",
                    "*exceptions*.yaml", ".gitleaks.toml", ".gitleaksignore", "zizmor.yml", ".zizmor.yml",

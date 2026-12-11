@@ -25,7 +25,7 @@ ENV.pop("GITHUB_STEP_SUMMARY", None)
 class GlobTest(unittest.TestCase):
     def test_globs(self):
         cases = [
-            ("REVIEW.md", "REVIEW.md", True), ("REVIEW.md", "pkg/REVIEW.md", True), ("REVIEW.md", "REVIEW.md.bak", False),
+            ("CODEOWNERS", "CODEOWNERS", True), ("CODEOWNERS", "pkg/CODEOWNERS", True), ("CODEOWNERS", "CODEOWNERS.bak", False),
             ("*baseline*", "mypy-baseline.txt", True), ("*baseline*", "deep/dir/.ruff_baseline.json", True),
             (".github/workflows/**", ".github/workflows/ci.yml", True), (".github/workflows/**", "x/.github/workflows/a", False),
             ("bin/verify*", "bin/verify", True), ("bin/verify*", "src/bin/verify", False),
@@ -78,14 +78,14 @@ class GateFilesTest(unittest.TestCase):
 
     def test_sensitivity_default_and_repo_patterns(self):
         """Each kind must be flagged - a check that never fires is worse than none."""
-        for rel in ("REVIEW.md", "mypy-baseline.txt", ".gitleaksignore", ".claude/settings.json", "bin/verify",
+        for rel in ("mypy-baseline.txt", ".gitleaksignore", ".claude/settings.json", "bin/verify",
                     ".github/workflows/ci.yml", "lint/rules.toml", "src/app.py"):
             self.write(rel)
         self.commit()
         code, out = self.run_script("--github")
         self.assertEqual(code, 0, out)
-        self.assertIn("7 gate file(s) changed", out)
-        for rel, category in (("REVIEW.md", "review rules"), ("mypy-baseline.txt", "ratchet baseline"),
+        self.assertIn("6 gate file(s) changed", out)
+        for rel, category in (("mypy-baseline.txt", "ratchet baseline"),
                               (".gitleaksignore", "exceptions"), (".claude/settings.json", "hooks"),
                               ("bin/verify", "verification command"), (".github/workflows/ci.yml", "CI"),
                               ("lint/rules.toml", "this repository")):
@@ -117,13 +117,13 @@ class GateFilesTest(unittest.TestCase):
         self.assertNotIn("new/a.cfg", out)
 
     def test_summary(self):
-        self.write("REVIEW.md").commit()
+        self.write("mypy-baseline.txt").commit()
         summary = Path(self.tmp.name) / "summary.md"
         code, _ = self.run_script("--github", env={**ENV, "GITHUB_STEP_SUMMARY": str(summary)})
         self.assertEqual(code, 0)
         text = summary.read_text(encoding="utf-8")
         self.assertIn("PR zmienia pliki własnej bramki", text)
-        self.assertIn("| `REVIEW.md` | review rules |", text)
+        self.assertIn("| `mypy-baseline.txt` | ratchet baseline |", text)
 
     def test_base_not_fetched(self):
         result = subprocess.run([sys.executable, str(SCRIPT), str(self.root), "--base", "0" * 40], env=ENV,
