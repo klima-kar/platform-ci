@@ -8,7 +8,7 @@ updates:
       time: "06:00"
       timezone: "Europe/Warsaw"
     cooldown:
-      default-days: 3
+      default-days: 7
     open-pull-requests-limit: 3
     ignore:
       - dependency-name: "klima-kar/*"
