@@ -9,7 +9,6 @@ updates:
       timezone: "Europe/Warsaw"
     cooldown:
       default-days: 3
-      semver-major-days: 14
     open-pull-requests-limit: 3
     ignore:
       - dependency-name: "klima-kar/*"
