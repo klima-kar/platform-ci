@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -458,6 +459,50 @@ class ProseTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertNotIn("Traceback", out)
         self.assertIn("docs/latin.md:3: history/status prose", out)
+
+    def test_git_calls_do_not_grow_with_the_change(self):
+        self.repo.commit().git("switch", "-q", "-c", "pr")
+        calls = []
+        for count in (1, 5):
+            for i in range(count):
+                self.repo.write(f"docs/{i}.md", "## Status\n")
+            self.repo.commit()
+            trace = Path(self.tmp.name) / f"trace{count}"
+            out = self.repo.check("--base", "main", env={**ENV, "GIT_TRACE2_EVENT": str(trace)})[1]
+            self.assertEqual(out.count("history/status prose"), count, out)
+            calls.append(trace.read_text(encoding="utf-8").count('"event":"start"'))
+        self.assertGreater(calls[0], 0)
+        self.assertEqual(calls[0], calls[1])
+
+    def test_only_added_lines_count_in_tricky_patches(self):
+        root = self.repo.root
+        old, new = "## Changelog\n\nx\n", "## Changelog\n\nx\n## Status\n"
+        names = ("a b.md", 'q"\\\t\n\x01ż.md', "[z].MD", "crlf.md", "eof.md", "mode.md", 'mode".md')
+        for name in names:
+            self.repo.write(name, old)
+        self.repo.write("fake.md", "x\n-- a/eof.md\n").write("bin.md", "\0\n")
+        (root / "link.md").symlink_to("eof.md")
+        self.repo.commit().git("switch", "-q", "-c", "pr")
+        for name in names[:3]:
+            self.repo.write(name, new)
+        (root / "crlf.md").write_bytes(new.replace("\n", "\r\n").encode())
+        self.repo.write("eof.md", new.rstrip("\n")).write("bin.md", "\0\n## Status\n")
+        for name in ("mode.md", 'mode".md'):
+            (root / name).chmod(0o755)
+        fake = "diff --git a/eof.md b/eof.md\n++ b/eof.md\n@@ -0,0 +1 @@\nx\rdiff --git a/eof.md b/eof.md\n"
+        # WHY: a lone CR ends a line for the checker, not for git: the numbers after it differ by one.
+        self.repo.write("fake.md", fake + "## Status\n" * 2)
+        (root / "link.md").unlink()
+        self.repo.write("link.md", new).commit()
+        expected = [*(f"{name}:4" for name in (*names[:3], "eof.md")), "crlf.md:1", "crlf.md:4", "fake.md:6"]
+        expected += ["link.md:1", "link.md:4"]
+        for config in (("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("diff.external", "false")):
+            self.repo.git("config", *config)
+            with self.subTest(config=config):
+                out = self.repo.check("--base", "main")[1]
+                found = re.findall(r"^warning: (.+?:\d+): history/status prose", out, re.M | re.S)
+                self.assertEqual(sorted(found), sorted(expected), out)
+            self.repo.git("config", "--unset", config[0])
 
     def test_github_annotation_has_the_line(self):
         self.repo.write("docs/a.md", "# A\n## Status\n")
