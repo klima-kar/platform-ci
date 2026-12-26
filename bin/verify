@@ -6,7 +6,7 @@ mode=${1:-full}
 case $mode-$# in
   full-0 | full-1 | fast-1 | format-1) ;;
   *)
-    echo "usage: bin/verify [full | fast | format]: everything CI checks | only the tests | fix the layout" >&2
+    echo "usage: bin/verify [full | fast | format]: everything CI checks | only the tests | apply the fixes ruff can make" >&2
     exit 2
     ;;
 esac

@@ -1,7 +1,7 @@
 [project]
 name = "platform-ci"
 version = "0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 
 [dependency-groups]
 dev = ["actionlint-py", "ruff", "shellcheck-py", "zizmor"]

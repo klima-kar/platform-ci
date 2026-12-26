@@ -19,9 +19,11 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: bin/verify
+      - name: zizmor with the online audits (impostor commits, known vulnerable actions)
+        if: ${{ !cancelled() }}
         env:
-          # WHY: zizmor's online audits (impostor commits, known vulnerable actions) call the GitHub API.
           GH_TOKEN: ${{ github.token }}
+        run: uv run --locked --quiet zizmor --no-progress --format github .
       - name: guards from the base branch
         if: ${{ !cancelled() }}
         env:
