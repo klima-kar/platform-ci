@@ -269,8 +269,8 @@ def git_paths(repo: Path, untracked: bool = True) -> list[str]:
     return [f for f in git(repo, *args).split("\0") if f]
 
 
-def list_files(repo: Path, untracked: bool = True) -> list[str]:
-    return sorted({f for f in git_paths(repo, untracked) if (repo / f).is_file() and not (repo / f).is_symlink()})
+def list_files(repo: Path, paths: list[str]) -> list[str]:
+    return sorted({f for f in paths if (repo / f).is_file() and not (repo / f).is_symlink()})
 
 
 def changed_files(repo: Path, base: str) -> Change:
@@ -291,6 +291,10 @@ def changed_files(repo: Path, base: str) -> Change:
         if f
     }
     return Change(merge_base, changed | untracked, added | untracked, untracked)
+
+
+def read_git(repo: Path, base: str | None) -> tuple[list[str], Change | None]:
+    return git_paths(repo), changed_files(repo, base) if base else None
 
 
 def added_lines(repo: Path, merge_base: str) -> dict[str, set[int]]:
@@ -339,7 +343,7 @@ def sizes(repo: Path, config: Config, files: list[str]) -> dict[str, int]:
 def init(repo: Path, config: Config) -> int:
     baseline = {
         rel: size
-        for rel, size in sizes(repo, config, list_files(repo, untracked=False)).items()
+        for rel, size in sizes(repo, config, list_files(repo, git_paths(repo, untracked=False))).items()
         if size > config.max_bytes
     }
     save_baseline(repo, config, baseline)
@@ -349,7 +353,7 @@ def init(repo: Path, config: Config) -> int:
 
 def prune(repo: Path, config: Config) -> int:
     baseline = load_baseline(repo, config)
-    current = sizes(repo, config, list_files(repo, untracked=False))
+    current = sizes(repo, config, list_files(repo, git_paths(repo, untracked=False)))
     pruned = {
         rel: min(cap, current[rel])
         for rel, cap in baseline.items()
@@ -478,11 +482,11 @@ def escape(value: str, prop: bool = False) -> str:
     return value.replace(":", "%3A").replace(",", "%2C") if prop else value
 
 
-def check(repo: Path, base: str | None, config: Config) -> tuple[list[Finding], int, int]:
+def check(repo: Path, base: str | None, config: Config, read=read_git) -> tuple[list[Finding], int, int]:
     """(findings, in-scope .md files, their total bytes)."""
     baseline = load_baseline(repo, config)
-    files = list_files(repo)
-    change = changed_files(repo, base) if base else None
+    paths, change = read(repo, base)
+    files = list_files(repo, paths)
     findings = []
     current = sizes(repo, config, files)
     total = sum(current.values())
@@ -541,7 +545,7 @@ def check(repo: Path, base: str | None, config: Config) -> tuple[list[Finding], 
                 )
             )
     known: set[str] = set()
-    for path in git_paths(repo):
+    for path in paths:
         while path and path not in known:
             known.add(path)
             path = posixpath.dirname(path)
@@ -581,20 +585,20 @@ def check(repo: Path, base: str | None, config: Config) -> tuple[list[Finding], 
     return findings, len(current), total
 
 
-def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -> int:
+def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout, read=read_git) -> int:
     config = load_config(repo)
     if base:
         try:
-            findings, count, total = check(repo, base, config)
+            findings, count, total = check(repo, base, config, read)
         except RuntimeError as exc:
             if mode == "enforce" or "fetch-depth" not in str(exc):
                 raise
             text = f"{exc} - whole tree, report only (observe mode)"
             print(f"::warning title=docs-budget::{escape(text)}" if github else f"warning: {text}", file=out)
             base = None
-            findings, count, total = check(repo, None, config)
+            findings, count, total = check(repo, None, config, read)
     else:
-        findings, count, total = check(repo, None, config)
+        findings, count, total = check(repo, None, config, read)
     counted = [f for f in findings if f.counts]
     notices = [f for f in findings if not f.counts]
     level = "error" if mode == "enforce" else "warning"
@@ -650,13 +654,26 @@ def self_test() -> int:
         "GIT_CONFIG_NOSYSTEM": "1",
     }
 
-    def sh(repo: Path, *args: str, stdin: bytes = b"") -> None:
-        subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True, input=stdin)
+    def sh(repo: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True)
+
+    def write(repo: Path, files: dict[str, str]) -> None:
+        for rel, text in files.items():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text(text, encoding="utf-8")
 
     big = "x" * (DEFAULT_MAX_BYTES + 1)
     frozen = {"docs/old.md": "y" * 20_000, DEFAULT_BASELINE: json.dumps({"docs/old.md": 20_000})}
     readme = {"README.md": "# r\n"}
+    git_case = "changed, added and untouched files and lines in git"
     cases = [
+        (
+            git_case,
+            {"docs/a.md": "## History\n", "docs/b.md": big, "TODO.md": "# t\n"},
+            {"docs/a.md": "## History\n\n## Status\n\n## Changelog\n", "SPEC.md": "# s\n", "TODO.md": "# u\n"},
+            1,
+            "docs-budget: 3 in this change, 1 other",
+        ),
         ("oversized .md added", readme, {"docs/a.md": big}, 1, "docs/a.md: 15001 B"),
         (".md at the limit", readme, {"docs/a.md": "x" * DEFAULT_MAX_BYTES}, 0, "docs-budget: ok"),
         ("baseline file shrunk", frozen, {"docs/old.md": "y" * 19_000}, 0, "docs-budget: ok"),
@@ -703,13 +720,6 @@ def self_test() -> int:
             "docs/a.md:1: history/status prose",
         ),
         ("status heading in a fence", readme, {"docs/a.md": "# a\n\n```md\n## Status\n```\n"}, 0, "docs-budget: ok"),
-        (
-            "old status heading, new line",
-            {"docs/a.md": "## History\n"},
-            {"docs/a.md": "## History\n\nok\n"},
-            0,
-            "docs-budget: ok",
-        ),
         ("broken link", readme, {"docs/a.md": "[x](missing.md)\n"}, 1, "docs/a.md:1: broken link missing.md"),
         (
             "Polish anchor",
@@ -721,28 +731,25 @@ def self_test() -> int:
         ("missing anchor", {"docs/b.md": "# B\n"}, {"docs/a.md": "[x](b.md#c)\n"}, 1, "no heading #c in docs/b.md"),
     ]
 
-    def commits() -> bytes:
-        """Every case as branches base-N and change-N in one `git fast-import` stream: one git process, not six a case."""
-        out = io.BytesIO()
-        for n, (_, base_state, change, _, _) in enumerate(cases):
-            for ref, files in ((f"base-{n}", base_state), (f"change-{n}", change)):
-                out.write(f"commit refs/heads/{ref}\ncommitter t <t@example.invalid> 0 +0000\ndata 0\n".encode())
-                if ref != f"base-{n}":
-                    out.write(f"from refs/heads/base-{n}\n".encode())
-                for rel, text in files.items():
-                    data = text.encode()
-                    out.write(f"M 100644 inline {rel}\ndata {len(data)}\n".encode() + data + b"\n")
-        return out.getvalue()
-
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
-        repo = Path(tmp)
-        sh(repo, "init", "-q", "-b", "main")
-        sh(repo, "fast-import", "--quiet", stdin=commits())
-        for n, (name, _, _, expected, fragment) in enumerate(cases):
-            sh(repo, "checkout", "-q", "-f", f"change-{n}")
+        for n, (name, base_state, change, expected, fragment) in enumerate(cases):
+            repo = Path(tmp) / str(n)
             buf = io.StringIO()
-            code = run(repo, f"base-{n}", "enforce", False, buf)
+            write(repo, base_state)
+            # WHY: git takes most of the time and every case asks it the same, so one case proves git, the rest the rules.
+            if name == git_case:
+                sh(repo, "init", "-q", "--template=")
+                sh(repo, "add", "-A", "-f")
+                sh(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base")
+                write(repo, change)
+                sh(repo, "add", "-A", "-f")
+                code = run(repo, "HEAD", "enforce", False, buf)
+            else:
+                write(repo, change)
+                known = Change("", set(change), set(change) - set(base_state), untracked=set(change))
+                tree = [*base_state, *change], known
+                code = run(repo, "HEAD", "enforce", False, buf, lambda *_, tree=tree: tree)
             output = buf.getvalue()
             if code != expected or fragment not in output:
                 failures += 1
