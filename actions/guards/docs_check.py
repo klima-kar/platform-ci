@@ -37,6 +37,7 @@ Standalone on purpose (Python 3.9+ stdlib, git), like agents_check.py; actions/g
 from the baseline helpers); runs nothing from the repository.
 Exit: 0 = ok or observe mode, 1 = findings in enforce mode, 2 = usage error or failed self-test.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -56,22 +57,72 @@ from urllib.parse import unquote
 CONFIG_FILE = ".github/docs-budget.json"
 DEFAULT_BASELINE = ".docs-baseline.json"
 DEFAULT_MAX_BYTES = 15_000
-DEFAULT_IGNORE = ["node_modules/", "vendor/", ".venv/", "dist/", "tests/golden/", "**/rules/srd-*/",
-                  "**/posnet/docs/", ".github/ISSUE_TEMPLATE/"]
+DEFAULT_IGNORE = [
+    "node_modules/",
+    "vendor/",
+    ".venv/",
+    "dist/",
+    "tests/golden/",
+    "**/rules/srd-*/",
+    "**/posnet/docs/",
+    ".github/ISSUE_TEMPLATE/",
+]
 DEFAULT_EXCLUDE = ["content/", "input/", "build/", "**/templates/"]
 DEFAULT_FORBIDDEN = [
-    "SPEC.md", "task.md", "TODO.md", "PLAN.md", "RECON.md", "STATE.md", "STATUS.md", "HISTORY.md", "DECISIONS.md",
-    "CHANGES.md", "CHANGELOG.md", "RELEASE_NOTES.md", "NOTES.md", "JOURNAL.md", "LOG.md", "PROGRESS.md",
-    "ROADMAP.md", "WIP.md", "CHECKLIST.md", "WDROZENIE.md",
-    "*_PLAN.md", "*-plan.md", "PLAN-*.md", "*_REPORT.md", "*-report.md", "*_HISTORY.md", "*-history.md", "*_LOG.md",
-    "*-log.md", "changes-*.md", "*-changes.md", "*-status.md", "*_status.md", "*-state.md", "*_state.md",
-    "*-notes.md", "*-notes-*.md", "*_notes.md",
-    "**/deploy/**/*.md", "**/archive/**", "**/ops-log/**", "**/findings/**", "**/reports/**", "**/research/**"]
+    "SPEC.md",
+    "task.md",
+    "TODO.md",
+    "PLAN.md",
+    "RECON.md",
+    "STATE.md",
+    "STATUS.md",
+    "HISTORY.md",
+    "DECISIONS.md",
+    "CHANGES.md",
+    "CHANGELOG.md",
+    "RELEASE_NOTES.md",
+    "NOTES.md",
+    "JOURNAL.md",
+    "LOG.md",
+    "PROGRESS.md",
+    "ROADMAP.md",
+    "WIP.md",
+    "CHECKLIST.md",
+    "WDROZENIE.md",
+    "*_PLAN.md",
+    "*-plan.md",
+    "PLAN-*.md",
+    "*_REPORT.md",
+    "*-report.md",
+    "*_HISTORY.md",
+    "*-history.md",
+    "*_LOG.md",
+    "*-log.md",
+    "changes-*.md",
+    "*-changes.md",
+    "*-status.md",
+    "*_status.md",
+    "*-state.md",
+    "*_state.md",
+    "*-notes.md",
+    "*-notes-*.md",
+    "*_notes.md",
+    "**/deploy/**/*.md",
+    "**/archive/**",
+    "**/ops-log/**",
+    "**/findings/**",
+    "**/reports/**",
+    "**/research/**",
+]
 DEFAULT_PROSE = [
-    (r"^#{1,6}\s+(?:Project\s+)?(?:Status|Changelog|Change\s*log|Known\s+gaps|Pending|Migration\s+(?:status|steps)"
-     r"|Already\s+applied|History)\b(?:(?:\s+#+)?\s*$|\s*:|\s*\(?\d{4}-\d{2}-\d{2}\b|\s+as\s+of\b)"),
-    (r"\b(?:Stan\s+na|Status\s+as\s+of|Changed\s+by\s+the\s+owner|Learned\s+driving\b[^.\n]*)\s*[:(]?\s*"
-     r"\d{4}-\d{2}-\d{2}\b"),
+    (
+        r"^#{1,6}\s+(?:Project\s+)?(?:Status|Changelog|Change\s*log|Known\s+gaps|Pending|Migration\s+(?:status|steps)"
+        r"|Already\s+applied|History)\b(?:(?:\s+#+)?\s*$|\s*:|\s*\(?\d{4}-\d{2}-\d{2}\b|\s+as\s+of\b)"
+    ),
+    (
+        r"\b(?:Stan\s+na|Status\s+as\s+of|Changed\s+by\s+the\s+owner|Learned\s+driving\b[^.\n]*)\s*[:(]?\s*"
+        r"\d{4}-\d{2}-\d{2}\b"
+    ),
     r"\bnot\s+built\s+yet\b",
     r"\b(?:SPEC|RECON)\s*§\s*\d+",
     r"\bgit\s+show\s+[0-9a-f]{7,}:docs/(?:DECISIONS|SPEC|STATE|RECON)\.md\b",
@@ -80,8 +131,10 @@ SUFFIXES = (".md",)
 
 FENCE = re.compile(r"^[ \t>]*(`{3,}|~{3,})")
 INLINE_CODE = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
-LINK = re.compile(r"!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\]\(\s*(<[^<>\n]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)"
-                  r"(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)")
+LINK = re.compile(
+    r"!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\]\(\s*(<[^<>\n]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)"
+    r"(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)"
+)
 SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 CONTAINER_MARKER = re.compile(r"^[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]+)")
 ATX = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
@@ -135,8 +188,9 @@ class Config:
         total = data.get("max_total_bytes")
         self.max_total_bytes = None if total is None else int(total)
         self.exclude = strings(data, "exclude", DEFAULT_EXCLUDE) + strings(data, "extra_exclude")
-        self.forbidden = strings(data, "forbidden_patterns", DEFAULT_FORBIDDEN) + \
-            strings(data, "extra_forbidden_patterns")
+        self.forbidden = strings(data, "forbidden_patterns", DEFAULT_FORBIDDEN) + strings(
+            data, "extra_forbidden_patterns"
+        )
         self.allow_names = strings(data, "allow_names")
         self.baseline_file = str(data.get("baseline_file", DEFAULT_BASELINE))
         self.prose_check = flag(data, "prose_check")
@@ -197,8 +251,14 @@ def load_config(repo: Path) -> Config:
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
-    result = subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *args],
-                            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    result = subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.quotePath=false", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
     if check and result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {result.stderr.strip()}")
     return result.stdout
@@ -215,14 +275,21 @@ def list_files(repo: Path, untracked: bool = True) -> list[str]:
 
 def changed_files(repo: Path, base: str) -> Change:
     """Files changed and added since the merge-base of BASE and HEAD, working tree and untracked files included."""
-    if subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{base}^{{commit}}"],
-                      capture_output=True, check=False).returncode != 0:
+    if (
+        subprocess.run(
+            ["git", "-C", str(repo), "cat-file", "-e", f"{base}^{{commit}}"], capture_output=True, check=False
+        ).returncode
+        != 0
+    ):
         raise RuntimeError(f"base {base!r} is not a commit here - check out with fetch-depth: 0")
     merge_base = git(repo, "merge-base", base, "HEAD").strip()
     untracked = {f for f in git(repo, "ls-files", "-z", "--others", "--exclude-standard").split("\0") if f}
     changed = {f for f in git(repo, "diff", "--name-only", "--no-renames", "-z", merge_base).split("\0") if f}
-    added = {f for f in git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z",
-                              merge_base).split("\0") if f}
+    added = {
+        f
+        for f in git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", merge_base).split("\0")
+        if f
+    }
     return Change(merge_base, changed | untracked, added | untracked, untracked)
 
 
@@ -250,7 +317,7 @@ def load_baseline(repo: Path, config: Config) -> dict[str, int]:
             raise ValueError("not a JSON object")
         return {str(k): int(v) for k, v in data.items()}
     except (ValueError, TypeError) as exc:
-        raise RuntimeError(f"{config.baseline_file}: expected {{\"path\": max_bytes}} ({exc})") from exc
+        raise RuntimeError(f'{config.baseline_file}: expected {{"path": max_bytes}} ({exc})') from exc
 
 
 def save_baseline(repo: Path, config: Config, baseline: dict[str, int]) -> None:
@@ -263,8 +330,11 @@ def sizes(repo: Path, config: Config, files: list[str]) -> dict[str, int]:
 
 
 def init(repo: Path, config: Config) -> int:
-    baseline = {rel: size for rel, size in sizes(repo, config, list_files(repo, untracked=False)).items()
-                if size > config.max_bytes}
+    baseline = {
+        rel: size
+        for rel, size in sizes(repo, config, list_files(repo, untracked=False)).items()
+        if size > config.max_bytes
+    }
     save_baseline(repo, config, baseline)
     print(f"docs-budget: {config.baseline_file} written - {len(baseline)} oversized file(s) frozen")
     return 0
@@ -273,12 +343,17 @@ def init(repo: Path, config: Config) -> int:
 def prune(repo: Path, config: Config) -> int:
     baseline = load_baseline(repo, config)
     current = sizes(repo, config, list_files(repo, untracked=False))
-    pruned = {rel: min(cap, current[rel]) for rel, cap in baseline.items()
-              if rel in current and current[rel] > config.max_bytes}
+    pruned = {
+        rel: min(cap, current[rel])
+        for rel, cap in baseline.items()
+        if rel in current and current[rel] > config.max_bytes
+    }
     save_baseline(repo, config, pruned)
     lowered = sum(1 for rel, cap in pruned.items() if cap < baseline[rel])
-    print(f"docs-budget: pruned {len(baseline) - len(pruned)} entr{'y' if len(baseline) - len(pruned) == 1 else 'ies'}"
-          f", lowered {lowered}")
+    print(
+        f"docs-budget: pruned {len(baseline) - len(pruned)} entr{'y' if len(baseline) - len(pruned) == 1 else 'ies'}"
+        f", lowered {lowered}"
+    )
     return 0
 
 
@@ -292,10 +367,10 @@ def prose_mask(lines: list[str]) -> list[bool]:
     for line in lines:
         m = FENCE.match(line)
         if fence:
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line[m.end():].strip():
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line[m.end() :].strip():
                 fence = ""
             mask.append(False)
-        elif m and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
+        elif m and not (m.group(1)[0] == "`" and "`" in line[m.end() :]):
             fence = m.group(1)
             mask.append(False)
         else:
@@ -305,13 +380,14 @@ def prose_mask(lines: list[str]) -> list[bool]:
 
 def strip_container_prefix(line: str) -> str:
     while match := CONTAINER_MARKER.match(line):
-        line = line[match.end():]
+        line = line[match.end() :]
     return line
 
 
 def slug(text: str) -> str:
-    return "".join("-" if ch == " " else ch for ch in text.strip().lower()
-                   if ch in " -_" or unicodedata.category(ch)[0] in "LNM")
+    return "".join(
+        "-" if ch == " " else ch for ch in text.strip().lower() if ch in " -_" or unicodedata.category(ch)[0] in "LNM"
+    )
 
 
 def anchors(lines: list[str]) -> set[str]:
@@ -332,8 +408,12 @@ def anchors(lines: list[str]) -> set[str]:
         if text is None:
             continue
         plain = re.sub(r"<[^>]+>", "", re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text))
-        variants = {slug(text), slug(plain), slug(re.sub(r"(?<!\w)_+|_+(?!\w)", "", plain)),
-                    slug(re.sub(r":[a-z0-9_+-]+:", "", plain))}
+        variants = {
+            slug(text),
+            slug(plain),
+            slug(re.sub(r"(?<!\w)_+|_+(?!\w)", "", plain)),
+            slug(re.sub(r":[a-z0-9_+-]+:", "", plain)),
+        }
         primary = slug(plain)
         key = primary
         while key in seen:
@@ -341,7 +421,7 @@ def anchors(lines: list[str]) -> set[str]:
             key = f"{primary}-{seen[primary]}"
         seen[key] = 0
         found.add(key)
-        suffix = key[len(primary):]
+        suffix = key[len(primary) :]
         found.update(v + suffix for v in variants)
         found.update(variants)
     return found
@@ -372,8 +452,12 @@ def link_findings(repo: Path, rel: str, lines: list[str], known: set[str], cache
                 out.append((number, f"broken link {m.group(1)}: {target} does not exist"))
                 continue
             anchor = unquote(ESCAPED.sub(r"\1", anchor))
-            if not anchor or LINE_ANCHOR.match(anchor) or not target.lower().endswith(SUFFIXES) \
-                    or not (repo / target).is_file():
+            if (
+                not anchor
+                or LINE_ANCHOR.match(anchor)
+                or not target.lower().endswith(SUFFIXES)
+                or not (repo / target).is_file()
+            ):
                 continue
             if target not in cache:
                 cache[target] = anchors(read_lines(repo, target))
@@ -395,36 +479,60 @@ def check(repo: Path, base: str | None, config: Config) -> tuple[list[Finding], 
     findings = []
     current = sizes(repo, config, files)
     total = sum(current.values())
-    for rel, cap in sorted(baseline.items()):
+    for rel in sorted(baseline):
         if rel not in current:
             reason = "the file is gone or out of scope"
         elif current[rel] <= config.max_bytes:
             reason = f"{current[rel]} B <= {config.max_bytes} B"
         else:
             continue
-        findings.append(Finding(config.baseline_file, f"{config.baseline_file}: stale entry {rel} ({reason}) - remove "
-                                "it (--prune)", True))
+        findings.append(
+            Finding(
+                config.baseline_file,
+                f"{config.baseline_file}: stale entry {rel} ({reason}) - remove it (--prune)",
+                True,
+            )
+        )
     if config.max_total_bytes is not None and total > config.max_total_bytes:
         touched = change is None or any(config.in_scope(rel) for rel in change.changed)
-        findings.append(Finding(None, f"all in-scope .md files: {total} B > max_total_bytes {config.max_total_bytes} B "
-                                f"({len(current)} files) - trim or merge docs, splitting a file does not help",
-                                touched))
+        findings.append(
+            Finding(
+                None,
+                f"all in-scope .md files: {total} B > max_total_bytes {config.max_total_bytes} B "
+                f"({len(current)} files) - trim or merge docs, splitting a file does not help",
+                touched,
+            )
+        )
     for rel, size in current.items():
         cap = max(config.max_bytes, baseline.get(rel, 0))
         if size > cap:
-            frozen = f" (frozen at {baseline[rel]} B in {config.baseline_file} - it may only shrink)" \
-                if rel in baseline else ""
-            findings.append(Finding(rel, f"{rel}: {size} B > {cap} B{frozen} - keep docs short: move status and plans "
-                                    "to GitHub Issues, split or trim the file",
-                                    change is None or rel in change.changed))
+            frozen = (
+                f" (frozen at {baseline[rel]} B in {config.baseline_file} - it may only shrink)"
+                if rel in baseline
+                else ""
+            )
+            findings.append(
+                Finding(
+                    rel,
+                    f"{rel}: {size} B > {cap} B{frozen} - keep docs short: move status and plans "
+                    "to GitHub Issues, split or trim the file",
+                    change is None or rel in change.changed,
+                )
+            )
     for rel in files:
         if not config.is_doc(rel) or (change is not None and rel not in change.added):
             continue
         pattern = config.forbidden_pattern(rel)
         if pattern:
-            findings.append(Finding(rel, f"{rel}: ephemeral doc name ({pattern}) - plans, reports, status and history "
-                                    "belong in GitHub Issues, deployment details in klima-kar/infra; allow it in "
-                                    f"{CONFIG_FILE} (allow_names) only if the repository really needs it", True))
+            findings.append(
+                Finding(
+                    rel,
+                    f"{rel}: ephemeral doc name ({pattern}) - plans, reports, status and history "
+                    "belong in GitHub Issues, deployment details in klima-kar/infra; allow it in "
+                    f"{CONFIG_FILE} (allow_names) only if the repository really needs it",
+                    True,
+                )
+            )
     known: set[str] = set()
     for path in git_paths(repo):
         while path and path not in known:
@@ -444,9 +552,16 @@ def check(repo: Path, base: str | None, config: Config) -> tuple[list[Finding], 
                 text = INLINE_CODE.sub("", line)
                 m = next((m for m in (r.search(text) for r in config.prose) if m), None)
                 if m:
-                    findings.append(Finding(rel, f"{rel}:{number}: history/status prose \"{m.group(0).strip()}\" - "
-                                            "docs describe the current state; status and plans belong in GitHub "
-                                            "Issues, history in git", True, number))
+                    findings.append(
+                        Finding(
+                            rel,
+                            f'{rel}:{number}: history/status prose "{m.group(0).strip()}" - '
+                            "docs describe the current state; status and plans belong in GitHub "
+                            "Issues, history in git",
+                            True,
+                            number,
+                        )
+                    )
         if config.link_scope(rel):
             lines = lines if lines is not None else read_lines(repo, rel)
             for number, message in link_findings(repo, rel, lines, known, cache):
@@ -488,8 +603,11 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
     scope = f"base {base}" if base else "whole tree"
     status = "ok" if not findings else f"{len(counted)} in this change, {len(notices)} other"
     limit = f" / {config.max_total_bytes} B" if config.max_total_bytes is not None else ""
-    print(f"docs-budget: {status} ({count} files, {total} B{limit}; mode {mode}, {scope}, max {config.max_bytes} B per "
-          "file)", file=out)
+    print(
+        f"docs-budget: {status} ({count} files, {total} B{limit}; mode {mode}, {scope}, max {config.max_bytes} B per "
+        "file)",
+        file=out,
+    )
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if github and summary:
@@ -499,9 +617,11 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
             if not findings:
                 fh.write("Bez uwag.\n\n")  # i18n-pl
             else:
-                fh.write(f"Tryb `{mode}`, limit {config.max_bytes} B na plik. Plany, raporty i stan prac idą do "  # i18n-pl
-                         "GitHub Issues, historia do gita, szczegóły wdrożeń do `klima-kar/infra`.\n\n"  # i18n-pl
-                         "| | Problem |\n|---|---|\n")
+                fh.write(
+                    f"Tryb `{mode}`, limit {config.max_bytes} B na plik. Plany, raporty i stan prac idą do "  # i18n-pl
+                    "GitHub Issues, historia do gita, szczegóły wdrożeń do `klima-kar/infra`.\n\n"  # i18n-pl
+                    "| | Problem |\n|---|---|\n"
+                )
                 for f in counted + notices:
                     icon = (":x:" if mode == "enforce" else ":warning:") if f.counts else ":information_source:"
                     shown = f.message.replace("|", "/").replace("\r", " ").replace("\n", " ")
@@ -512,9 +632,15 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
 
 def self_test() -> int:
     """Sensitivity test: each case must give the expected exit code and output fragment."""
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
-           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
 
     def sh(repo: Path, *args: str) -> None:
         subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True)
@@ -540,20 +666,44 @@ def self_test() -> int:
         ("excluded build/ hides no name", readme, {"build/STATE.md": "# s\n"}, 1, "build/STATE.md: ephemeral"),
         ("excluded content/ size", readme, {"content/session.md": big}, 0, "docs-budget: ok"),
         ("stale entry, file under the budget", frozen, {"docs/old.md": "y" * 100}, 1, "stale entry docs/old.md"),
-        ("stale entry, file gone", {DEFAULT_BASELINE: json.dumps({"docs/gone.md": 20_000})}, {"README.md": "x"}, 1,
-         "stale entry docs/gone.md (the file is gone"),
-        ("allow_names file under a directory of its name",
-         {CONFIG_FILE: json.dumps({"extra_forbidden_patterns": ["*.md"], "allow_names": ["README.md"]})},
-         {"docs/README.md/notes.md": "# n\n"}, 1, "docs/README.md/notes.md: ephemeral doc name"),
-        ("total budget split over files", {CONFIG_FILE: json.dumps({"max_total_bytes": 100})},
-         {"a.md": "x" * 60, "b.md": "x" * 60}, 1, "120 B > max_total_bytes 100 B"),
+        (
+            "stale entry, file gone",
+            {DEFAULT_BASELINE: json.dumps({"docs/gone.md": 20_000})},
+            {"README.md": "x"},
+            1,
+            "stale entry docs/gone.md (the file is gone",
+        ),
+        (
+            "allow_names file under a directory of its name",
+            {CONFIG_FILE: json.dumps({"extra_forbidden_patterns": ["*.md"], "allow_names": ["README.md"]})},
+            {"docs/README.md/notes.md": "# n\n"},
+            1,
+            "docs/README.md/notes.md: ephemeral doc name",
+        ),
+        (
+            "total budget split over files",
+            {CONFIG_FILE: json.dumps({"max_total_bytes": 100})},
+            {"a.md": "x" * 60, "b.md": "x" * 60},
+            1,
+            "120 B > max_total_bytes 100 B",
+        ),
         ("status heading added", readme, {"docs/a.md": "# a\n\n## Status\n"}, 1, "docs/a.md:3: history/status prose"),
         ("status heading in a fence", readme, {"docs/a.md": "# a\n\n```md\n## Status\n```\n"}, 0, "docs-budget: ok"),
-        ("old status heading, new line", {"docs/a.md": "## History\n"}, {"docs/a.md": "## History\n\nok\n"}, 0,
-         "docs-budget: ok"),
+        (
+            "old status heading, new line",
+            {"docs/a.md": "## History\n"},
+            {"docs/a.md": "## History\n\nok\n"},
+            0,
+            "docs-budget: ok",
+        ),
         ("broken link", readme, {"docs/a.md": "[x](missing.md)\n"}, 1, "docs/a.md:1: broken link missing.md"),
-        ("Polish anchor", {"docs/b.md": "# Zażółć gęślą\n"}, {"docs/a.md": "[x](b.md#zażółć-gęślą)\n"}, 0,
-         "docs-budget: ok"),
+        (
+            "Polish anchor",
+            {"docs/b.md": "# Zażółć gęślą\n"},
+            {"docs/a.md": "[x](b.md#zażółć-gęślą)\n"},
+            0,
+            "docs-budget: ok",
+        ),
         ("missing anchor", {"docs/b.md": "# B\n"}, {"docs/a.md": "[x](b.md#c)\n"}, 1, "no heading #c in docs/b.md"),
     ]
     failures = 0

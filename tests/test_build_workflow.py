@@ -6,6 +6,7 @@ The real step scripts are extracted from the workflow and run like the runner do
 PATH that answers from a route table and records every call - no network, no GitHub token.
 Run: python3 -m unittest discover -s tests
 """
+
 from __future__ import annotations
 
 import datetime as dt
@@ -23,7 +24,7 @@ SHA = "a" * 40
 NOW = int(dt.datetime(2026, 11, 26, 12, 0, tzinfo=dt.timezone.utc).timestamp())
 PKG = "orgs/klima-kar/packages/container/app"
 
-FAKE_GH = r'''
+FAKE_GH = r"""
 import json, os, subprocess, sys
 args = sys.argv[1:]
 assert args and args[0] == "api", args
@@ -59,7 +60,7 @@ for page in pages:
         sys.stdout.write(subprocess.run(["jq", "-r", jq], input=data, text=True, capture_output=True, check=True).stdout)
     else:
         sys.stdout.write(data + "\n")
-'''
+"""
 
 
 def step_script(step_id: str, workflow: Path = WORKFLOW) -> str:
@@ -74,7 +75,7 @@ def step_script(step_id: str, workflow: Path = WORKFLOW) -> str:
             break
         if line.strip() == "run: |":
             block = []
-            for body in lines[i + 1:]:
+            for body in lines[i + 1 :]:
                 if body.strip() and len(body) - len(body.lstrip()) <= indent:
                     break
                 block.append(body)
@@ -102,24 +103,41 @@ class FakeGh:
         (tmp / "calls").write_text("", encoding="utf-8")
 
     def env(self) -> dict:
-        return {"PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "FAKE_GH_ROUTES": str(self.tmp / "routes.json"),
-                "FAKE_GH_CALLS": str(self.tmp / "calls")}
+        return {
+            "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}",
+            "FAKE_GH_ROUTES": str(self.tmp / "routes.json"),
+            "FAKE_GH_CALLS": str(self.tmp / "calls"),
+        }
 
     def calls(self) -> list[str]:
         return (self.tmp / "calls").read_text(encoding="utf-8").splitlines()
 
 
-def run_step(step_id: str, tmp: Path, routes: dict, env: dict,
-             workflow: Path = WORKFLOW) -> tuple[subprocess.CompletedProcess, FakeGh]:
+def run_step(
+    step_id: str, tmp: Path, routes: dict, env: dict, workflow: Path = WORKFLOW
+) -> tuple[subprocess.CompletedProcess, FakeGh]:
     gh = FakeGh(tmp, routes)
     script = tmp / f"{step_id}.sh"
     script.write_text(step_script(step_id, workflow), encoding="utf-8")
     (tmp / "runner-temp").mkdir(exist_ok=True)
-    full = {"HOME": str(tmp), "GITHUB_OUTPUT": str(tmp / "output"), "GITHUB_STEP_SUMMARY": str(tmp / "summary"),
-            "GITHUB_REPOSITORY": "klima-kar/app", "GITHUB_SHA": SHA, "RUNNER_TEMP": str(tmp / "runner-temp"),
-            **gh.env(), **env}
-    result = subprocess.run(["bash", "--noprofile", "--norc", "-e", str(script)], env=full, cwd=tmp,
-                            capture_output=True, text=True, check=False)
+    full = {
+        "HOME": str(tmp),
+        "GITHUB_OUTPUT": str(tmp / "output"),
+        "GITHUB_STEP_SUMMARY": str(tmp / "summary"),
+        "GITHUB_REPOSITORY": "klima-kar/app",
+        "GITHUB_SHA": SHA,
+        "RUNNER_TEMP": str(tmp / "runner-temp"),
+        **gh.env(),
+        **env,
+    }
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-e", str(script)],
+        env=full,
+        cwd=tmp,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     return result, gh
 
 
@@ -136,8 +154,14 @@ class PruneTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def routes(self, versions: list | None = None, *, owner_type: str = "Organization", visibility: str = "private",
-               pages: list | None = None) -> dict:
+    def routes(
+        self,
+        versions: list | None = None,
+        *,
+        owner_type: str = "Organization",
+        visibility: str = "private",
+        pages: list | None = None,
+    ) -> dict:
         base = PKG if owner_type == "Organization" else PKG.replace("orgs/", "users/", 1)
         routes = {
             "GET users/klima-kar": {"body": {"type": owner_type}},
@@ -149,9 +173,18 @@ class PruneTest(unittest.TestCase):
         return routes
 
     def prune(self, routes: dict, keep: str = "3", current: int = 1) -> tuple[subprocess.CompletedProcess, FakeGh]:
-        result, gh = run_step("prune", self.tmp, routes, {
-            "GH_TOKEN": "fake", "IMAGE": "ghcr.io/klima-kar/app", "DIGEST": digest(current), "KEEP": keep,
-            "PRUNE_NOW": str(NOW)})
+        result, gh = run_step(
+            "prune",
+            self.tmp,
+            routes,
+            {
+                "GH_TOKEN": "fake",
+                "IMAGE": "ghcr.io/klima-kar/app",
+                "DIGEST": digest(current),
+                "KEEP": keep,
+                "PRUNE_NOW": str(NOW),
+            },
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result, gh
 
@@ -160,8 +193,16 @@ class PruneTest(unittest.TestCase):
         return sorted(int(c.rsplit("/", 1)[1]) for c in gh.calls() if c.startswith("DELETE "))
 
     def test_keeps_newest_tagged_deletes_older_tagged_and_old_untagged(self):
-        versions = [version(1, 1, "sha-1"), version(2, 30, "sha-2"), version(3, 50, "sha-3"), version(4, 70, "sha-4"),
-                    version(5, 90, "sha-5"), version(6, 2), version(7, 25), version(8, 100)]
+        versions = [
+            version(1, 1, "sha-1"),
+            version(2, 30, "sha-2"),
+            version(3, 50, "sha-3"),
+            version(4, 70, "sha-4"),
+            version(5, 90, "sha-5"),
+            version(6, 2),
+            version(7, 25),
+            version(8, 100),
+        ]
         result, gh = self.prune(self.routes(versions), keep="3")
         self.assertEqual(self.deleted(gh), [4, 5, 7, 8])
         self.assertIn("deleted 4 version(s)", result.stdout)
@@ -186,8 +227,14 @@ class PruneTest(unittest.TestCase):
         self.assertFalse(any("deploy" in c for c in gh.calls()))
 
     def test_release_versions_are_never_deleted(self):
-        versions = [version(1, 1, "sha-1"), version(2, 30, "sha-2", "1.4.0"), version(3, 50, "sha-3"),
-                    version(4, 70, "sha-4", "1.3.10"), version(5, 90, "sha-5", "1.3.0-rc1"), version(6, 100, "latest")]
+        versions = [
+            version(1, 1, "sha-1"),
+            version(2, 30, "sha-2", "1.4.0"),
+            version(3, 50, "sha-3"),
+            version(4, 70, "sha-4", "1.3.10"),
+            version(5, 90, "sha-5", "1.3.0-rc1"),
+            version(6, 100, "latest"),
+        ]
         _, gh = self.prune(self.routes(versions), keep="1")
         self.assertEqual(self.deleted(gh), [3, 5, 6])
 
@@ -197,8 +244,12 @@ class PruneTest(unittest.TestCase):
         self.assertEqual(self.deleted(gh), [2])
 
     def test_missing_current_digest_deletes_nothing(self):
-        result, gh = run_step("prune", self.tmp, self.routes([version(1, 1, "sha-1"), version(2, 30, "sha-2")]), {
-            "GH_TOKEN": "fake", "IMAGE": "ghcr.io/klima-kar/app", "DIGEST": "", "KEEP": "1", "PRUNE_NOW": str(NOW)})
+        result, gh = run_step(
+            "prune",
+            self.tmp,
+            self.routes([version(1, 1, "sha-1"), version(2, 30, "sha-2")]),
+            {"GH_TOKEN": "fake", "IMAGE": "ghcr.io/klima-kar/app", "DIGEST": "", "KEEP": "1", "PRUNE_NOW": str(NOW)},
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(gh.calls(), [])
         self.assertIn("no digest of the image just pushed", result.stdout)
@@ -218,7 +269,8 @@ class PruneTest(unittest.TestCase):
                 result, gh = self.prune(routes, keep="1")
                 self.assertEqual(self.deleted(gh), [])
                 self.assertIn(f"::warning title=GHCR prune::package klima-kar/app: HTTP {status}", result.stdout)
-                self.tearDown(); self.setUp()
+                self.tearDown()
+                self.setUp()
 
     def test_forbidden_delete_stops_without_failing(self):
         versions = [version(1, 1, "sha-1"), version(2, 30, "sha-2"), version(3, 50, "sha-3")]
@@ -256,7 +308,8 @@ class PruneTest(unittest.TestCase):
                 result, gh = self.prune(self.routes([version(1, 1, "sha-1"), version(2, 30, "sha-2")]), keep=keep)
                 self.assertEqual(gh.calls(), [])
                 self.assertIn("pruning disabled", result.stdout)
-                self.tearDown(); self.setUp()
+                self.tearDown()
+                self.setUp()
 
     def test_invalid_keep_is_a_warning(self):
         result, gh = self.prune(self.routes([version(1, 1, "sha-1")]), keep="ten")
@@ -269,17 +322,29 @@ class PruneTest(unittest.TestCase):
         self.assertIn("DELETE users/klima-kar/packages/container/app/versions/2", gh.calls())
 
     def test_nested_package_name_is_url_encoded(self):
-        routes = {k.replace("/container/app", "/container/app%2Fworker"): v
-                  for k, v in self.routes([version(1, 1, "sha-1"), version(2, 30, "sha-2")]).items()}
-        result, gh = run_step("prune", self.tmp, routes, {
-            "GH_TOKEN": "fake", "IMAGE": "ghcr.io/klima-kar/app/worker", "DIGEST": digest(1), "KEEP": "1",
-            "PRUNE_NOW": str(NOW)})
+        routes = {
+            k.replace("/container/app", "/container/app%2Fworker"): v
+            for k, v in self.routes([version(1, 1, "sha-1"), version(2, 30, "sha-2")]).items()
+        }
+        result, gh = run_step(
+            "prune",
+            self.tmp,
+            routes,
+            {
+                "GH_TOKEN": "fake",
+                "IMAGE": "ghcr.io/klima-kar/app/worker",
+                "DIGEST": digest(1),
+                "KEEP": "1",
+                "PRUNE_NOW": str(NOW),
+            },
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"DELETE {PKG}%2Fworker/versions/2", gh.calls())
 
     def test_not_ghcr_image_is_skipped(self):
-        result, gh = run_step("prune", self.tmp, {}, {"GH_TOKEN": "fake", "IMAGE": "docker.io/x/app", "DIGEST": "",
-                                                       "KEEP": "10"})
+        result, gh = run_step(
+            "prune", self.tmp, {}, {"GH_TOKEN": "fake", "IMAGE": "docker.io/x/app", "DIGEST": "", "KEEP": "10"}
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(gh.calls(), [])
         self.assertIn("not a ghcr.io image", result.stdout)
@@ -290,12 +355,15 @@ class RunnerTest(unittest.TestCase):
 
     SELF_HOSTED = '["self-hosted","ci-runner"]'
 
-    def runner(self, trusted: str, environment: str = "self-hosted",
-               runs_on: str = SELF_HOSTED) -> tuple[dict, str]:
+    def runner(self, trusted: str, environment: str = "self-hosted", runs_on: str = SELF_HOSTED) -> tuple[dict, str]:
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)
-            result, gh = run_step("r", tmp, {}, {"RUNS_ON": runs_on, "TRUSTED": trusted, "WHY": "because",
-                                                 "RUNNER_ENVIRONMENT": environment})
+            result, gh = run_step(
+                "r",
+                tmp,
+                {},
+                {"RUNS_ON": runs_on, "TRUSTED": trusted, "WHY": "because", "RUNNER_ENVIRONMENT": environment},
+            )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(gh.calls(), [])
             return outputs(tmp), result.stdout
@@ -330,14 +398,30 @@ class PathsTest(unittest.TestCase):
         files += [{"filename": new, "previous_filename": old} for old, new in (renamed or {}).items()]
         return files
 
-    def paths(self, patterns: str, event: str = "pull_request", routes: dict | None = None, every_push: str = "true",
-              before: str = BEFORE) -> tuple[str, str, list[str], Path]:
+    def paths(
+        self,
+        patterns: str,
+        event: str = "pull_request",
+        routes: dict | None = None,
+        every_push: str = "true",
+        before: str = BEFORE,
+    ) -> tuple[str, str, list[str], Path]:
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (tmp / "docs").mkdir()
         (tmp / "docs" / "zz.md").write_text("x\n", encoding="utf-8")
-        result, gh = run_step("paths", tmp, routes or {}, {
-            "GH_TOKEN": "fake", "PATHS": patterns, "EVERY_PUSH": every_push, "PR": "7" if event == "pull_request" else "",
-            "BEFORE": before, "GITHUB_EVENT_NAME": event})
+        result, gh = run_step(
+            "paths",
+            tmp,
+            routes or {},
+            {
+                "GH_TOKEN": "fake",
+                "PATHS": patterns,
+                "EVERY_PUSH": every_push,
+                "PR": "7" if event == "pull_request" else "",
+                "BEFORE": before,
+                "GITHUB_EVENT_NAME": event,
+            },
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return outputs(tmp)["build"], result.stdout, gh.calls(), tmp
 
@@ -352,8 +436,12 @@ class PathsTest(unittest.TestCase):
         self.assertIn("### build: skipped", (tmp / "summary").read_text(encoding="utf-8"))
 
     def test_pr_touching_a_pattern_builds(self):
-        cases = {"file": (["Dockerfile"], "Dockerfile"), "directory": (["src/deep/app.py"], "src/"),
-                 "* crosses /": (["web/deep/site.css"], "*.css"), "glob in a directory": (["docker/Dockerfile"], "docker/Docker*")}
+        cases = {
+            "file": (["Dockerfile"], "Dockerfile"),
+            "directory": (["src/deep/app.py"], "src/"),
+            "* crosses /": (["web/deep/site.css"], "*.css"),
+            "glob in a directory": (["docker/Dockerfile"], "docker/Docker*"),
+        }
         for name, (files, patterns) in cases.items():
             with self.subTest(name):
                 build, log, _, _ = self.pr(patterns, [self.pr_files("README.md", *files)])
@@ -409,11 +497,16 @@ class PathsTest(unittest.TestCase):
         return {self.COMPARE: {"body": {"status": status, "files": files}}}
 
     def test_push_with_every_push_false_applies_paths_to_the_range(self):
-        build, _, calls, _ = self.paths("src/", event="push", every_push="false",
-                                        routes=self.compare("ahead", self.pr_files("README.md")))
+        build, _, calls, _ = self.paths(
+            "src/", event="push", every_push="false", routes=self.compare("ahead", self.pr_files("README.md"))
+        )
         self.assertEqual((build, calls), ("false", [self.COMPARE]))
-        build, _, _, _ = self.paths("src/", event="push", every_push="false",
-                                    routes=self.compare("ahead", self.pr_files("README.md", "src/a.py")))
+        build, _, _, _ = self.paths(
+            "src/",
+            event="push",
+            every_push="false",
+            routes=self.compare("ahead", self.pr_files("README.md", "src/a.py")),
+        )
         self.assertEqual(build, "true")
 
     def test_push_with_every_push_false_fails_open(self):
@@ -422,8 +515,11 @@ class PathsTest(unittest.TestCase):
             "no before": ({}, "", "no previous commit"),
             "failed comparison": ({self.COMPARE: {"status": 404}}, self.BEFORE, "comparison failed"),
             "force push": (self.compare("diverged", self.pr_files("README.md")), self.BEFORE, "not a fast-forward"),
-            "truncated": (self.compare("ahead", self.pr_files(*[f"d/{i}" for i in range(300)])), self.BEFORE,
-                          "300 paths, the list may be truncated"),
+            "truncated": (
+                self.compare("ahead", self.pr_files(*[f"d/{i}" for i in range(300)])),
+                self.BEFORE,
+                "300 paths, the list may be truncated",
+            ),
         }
         for name, (routes, before, why) in cases.items():
             with self.subTest(name):
@@ -437,13 +533,17 @@ class RerunTest(unittest.TestCase):
 
     def rerun(self, actor: str, triggering: str) -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as name:
-            result, _ = run_step("rerun", Path(name), {}, {"OWNER": "karpiq24", "GITHUB_ACTOR": actor,
-                                                          "TRIGGERING": triggering})
+            result, _ = run_step(
+                "rerun", Path(name), {}, {"OWNER": "karpiq24", "GITHUB_ACTOR": actor, "TRIGGERING": triggering}
+            )
             return result
 
     def test_owner_or_original_actor_passes(self):
-        for actor, triggering in (("karpiq24", "karpiq24"), ("devbox-bot[bot]", "devbox-bot[bot]"),
-                                  ("devbox-bot[bot]", "karpiq24")):
+        for actor, triggering in (
+            ("karpiq24", "karpiq24"),
+            ("devbox-bot[bot]", "devbox-bot[bot]"),
+            ("devbox-bot[bot]", "karpiq24"),
+        ):
             with self.subTest(actor=actor, triggering=triggering):
                 self.assertEqual(self.rerun(actor, triggering).returncode, 0)
 
@@ -452,8 +552,10 @@ class RerunTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("job re-run by devbox-bot[bot] of a run by karpiq24", result.stdout)
         lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
-        at = {marker: next(n for n, line in enumerate(lines) if marker in line)
-              for marker in ("- id: rerun", "docker/login-action@", "- id: push")}
+        at = {
+            marker: next(n for n, line in enumerate(lines) if marker in line)
+            for marker in ("- id: rerun", "docker/login-action@", "- id: push")
+        }
         self.assertLess(at["- id: rerun"], min(at["docker/login-action@"], at["- id: push"]))
 
 
@@ -473,8 +575,14 @@ class NameTest(unittest.TestCase):
         _, kb = self.name("ghcr.io/klima-kar/klimakar-kb")
         _, harvest = self.name("ghcr.io/Klima-Kar/klimakar-kb-harvest")
         self.assertEqual(kb["name"], "klimakar-kb")
-        self.assertEqual(harvest, {"image": "ghcr.io/klima-kar/klimakar-kb-harvest", "name": "klimakar-kb-harvest",
-                                   "scope": "klima-kar-klimakar-kb-harvest"})
+        self.assertEqual(
+            harvest,
+            {
+                "image": "ghcr.io/klima-kar/klimakar-kb-harvest",
+                "name": "klimakar-kb-harvest",
+                "scope": "klima-kar-klimakar-kb-harvest",
+            },
+        )
         self.assertNotEqual(kb["scope"], harvest["scope"])
 
     def test_nested_image_and_explicit_scope(self):
@@ -503,9 +611,12 @@ class ArtifactTest(unittest.TestCase):
         self.assertRegex(out["name"], r"^image-digest-[a-z0-9._-]+-sha256-[0-9a-f]{64}$")
         self.assertNotRegex(out["name"], r"^image-digest-sha256-[0-9a-f]{64}$")
         self.assertEqual(out["digest"], digest(7))
-        self.assertEqual(Path(out["path"]).read_text(encoding="utf-8"),
-                         f"ghcr.io/klima-kar/klimakar-kb-harvest@{digest(7)}\n")
-        self.assertIn(f"ghcr.io/klima-kar/klimakar-kb-harvest@{digest(7)}", (tmp / "summary").read_text(encoding="utf-8"))
+        self.assertEqual(
+            Path(out["path"]).read_text(encoding="utf-8"), f"ghcr.io/klima-kar/klimakar-kb-harvest@{digest(7)}\n"
+        )
+        self.assertIn(
+            f"ghcr.io/klima-kar/klimakar-kb-harvest@{digest(7)}", (tmp / "summary").read_text(encoding="utf-8")
+        )
 
     def test_image_named_sha256_does_not_collide_with_the_former_name(self):
         _, out, _ = self.artifact("ghcr.io/klima-kar/sha256", "sha256", digest(1))
@@ -525,8 +636,19 @@ class WorkflowShapeTest(unittest.TestCase):
     text = WORKFLOW.read_text(encoding="utf-8")
 
     def test_inputs_and_outputs(self):
-        for key in ("context:", "dockerfile:", "target:", "image:", "paths:", "every-push:", "cache-scope:",
-                    "runs-on:", "prune-keep:", "trusted:", "digest:"):
+        for key in (
+            "context:",
+            "dockerfile:",
+            "target:",
+            "image:",
+            "paths:",
+            "every-push:",
+            "cache-scope:",
+            "runs-on:",
+            "prune-keep:",
+            "trusted:",
+            "digest:",
+        ):
             self.assertIn(f"\n      {key}", self.text)
         for gone in ("push:", "buildkit:"):
             self.assertNotIn(f"\n      {gone}", self.text)
@@ -543,15 +665,18 @@ class WorkflowShapeTest(unittest.TestCase):
         on_default = "github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
         self.assertIn(f"  route:\n    if: {on_default}\n", self.text)
         self.assertIn(f"      PUBLISH: ${{{{ {on_default} }}}}\n", self.text)
-        self.assertIn("    if: ${{ !cancelled() && github.event_name != 'schedule' && "
-                      "(needs.route.result == 'success' || needs.route.result == 'skipped') }}", self.text)
+        self.assertIn(
+            "    if: ${{ !cancelled() && github.event_name != 'schedule' && "
+            "(needs.route.result == 'success' || needs.route.result == 'skipped') }}",
+            self.text,
+        )
         self.assertIn("uses: $/actions/route", self.text)
 
     def test_publishing_steps_only_on_publish(self):
         lines = self.text.splitlines()
         for marker in ("docker/login-action@", "actions/upload-artifact@", "- id: artifact", "- id: prune"):
             i = next(n for n, line in enumerate(lines) if marker in line)
-            window = "\n".join(lines[i - 1:i + 4])
+            window = "\n".join(lines[i - 1 : i + 4])
             self.assertIn("steps.paths.outputs.build == 'true' && env.PUBLISH == 'true'", window, marker)
         self.assertIn("push: ${{ env.PUBLISH == 'true' }}", self.text)
         self.assertIn("digest: ${{ steps.artifact.outputs.digest }}", self.text)
@@ -559,9 +684,9 @@ class WorkflowShapeTest(unittest.TestCase):
     def test_skipped_build_runs_no_build_step(self):
         lines = self.text.splitlines()
         start = next(n for n, line in enumerate(lines) if line.strip() == "- id: paths")
-        for n, line in enumerate(lines[start + 1:], start + 1):
+        for n, line in enumerate(lines[start + 1 :], start + 1):
             if line.startswith("      - ") and "id: rerun" not in line and "remove GHCR credentials" not in line:
-                step = "\n".join(lines[n:n + 3])
+                step = "\n".join(lines[n : n + 3])
                 self.assertIn("steps.paths.outputs.build == 'true'", step, step)
 
     def test_actions_pinned_by_sha(self):
