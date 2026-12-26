@@ -16,6 +16,7 @@ Standalone on purpose (Python 3.9+ stdlib, git); actions/guards/guards runs it w
 Read only; runs nothing from the repository.
 Exit: 0 = ok or observe mode, 1 = errors in enforce mode, 2 = usage error or failed self-test.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -45,8 +46,9 @@ class Problem:
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
-    result = subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *args],
-                            capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.quotePath=false", *args], capture_output=True, text=True, check=False
+    )
     if check and result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {result.stderr.strip()}")
     return result.stdout
@@ -54,8 +56,12 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
 
 def list_files(repo: Path) -> list[str]:
     """Tracked + untracked non-ignored files; without git a walk that skips the usual dependency directories."""
-    if subprocess.run(["git", "-C", str(repo), "rev-parse", "--is-inside-work-tree"],
-                      capture_output=True, check=False).returncode == 0:
+    if (
+        subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--is-inside-work-tree"], capture_output=True, check=False
+        ).returncode
+        == 0
+    ):
         out = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
         return sorted({f for f in out.split("\0") if f and os.path.lexists(repo / f)})
     files = []
@@ -69,8 +75,12 @@ def list_files(repo: Path) -> list[str]:
 
 def changed_files(repo: Path, base: str) -> set[str]:
     """Files changed since the merge-base of BASE and HEAD, working tree and untracked files included."""
-    if subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{base}^{{commit}}"],
-                      capture_output=True, check=False).returncode != 0:
+    if (
+        subprocess.run(
+            ["git", "-C", str(repo), "cat-file", "-e", f"{base}^{{commit}}"], capture_output=True, check=False
+        ).returncode
+        != 0
+    ):
         raise RuntimeError(f"base {base!r} is not a commit here - check out with fetch-depth: 0")
     merge_base = git(repo, "merge-base", base, "HEAD").strip()
     out = git(repo, "diff", "--name-only", "--no-renames", "-z", merge_base)
@@ -129,13 +139,13 @@ def quoted_scalar(joined: str) -> str:
     while i < len(joined):
         ch = joined[i]
         if quote == "'" and ch == "'":
-            if joined[i + 1:i + 2] == "'":
+            if joined[i + 1 : i + 2] == "'":
                 out.append("'")
                 i += 2
                 continue
             break
         if quote == '"' and ch == "\\" and i + 1 < len(joined):
-            out.append(joined[i:i + 2])
+            out.append(joined[i : i + 2])
             i += 2
             continue
         if quote == '"' and ch == '"':
@@ -180,8 +190,14 @@ def check_budget(repo: Path, files: list[str], problems: list[Problem]) -> None:
                 problems.append(Problem(rel, f"{rel}: a symlink loop", related, "budget"))
                 continue
             except ValueError:
-                problems.append(Problem(rel, f"{rel}: a symlink outside the repository - keep the file in the "
-                                        "repository", related, "budget"))
+                problems.append(
+                    Problem(
+                        rel,
+                        f"{rel}: a symlink outside the repository - keep the file in the repository",
+                        related,
+                        "budget",
+                    )
+                )
                 continue
         if not path.is_file():
             if path.is_symlink():
@@ -190,8 +206,15 @@ def check_budget(repo: Path, files: list[str], problems: list[Problem]) -> None:
         if name in INSTRUCTION_NAMES:
             size = path.stat().st_size
             if size > INSTRUCTION_MAX_BYTES:
-                problems.append(Problem(rel, f"{rel}: {size} B > {INSTRUCTION_MAX_BYTES} B budget - move procedures "
-                                        "to skills and details to docs", related, "budget"))
+                problems.append(
+                    Problem(
+                        rel,
+                        f"{rel}: {size} B > {INSTRUCTION_MAX_BYTES} B budget - move procedures "
+                        "to skills and details to docs",
+                        related,
+                        "budget",
+                    )
+                )
         if is_skill:
             meta = parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
             if meta is None:
@@ -202,8 +225,15 @@ def check_budget(repo: Path, files: list[str], problems: list[Problem]) -> None:
                     problems.append(Problem(rel, f"{rel}: no `{key}` in the frontmatter", related, "budget"))
             description = meta.get("description", "")
             if len(description) > DESCRIPTION_MAX_CHARS:
-                problems.append(Problem(rel, f"{rel}: description has {len(description)} characters > "
-                                        f"{DESCRIPTION_MAX_CHARS} - it is loaded into every session", related, "budget"))
+                problems.append(
+                    Problem(
+                        rel,
+                        f"{rel}: description has {len(description)} characters > "
+                        f"{DESCRIPTION_MAX_CHARS} - it is loaded into every session",
+                        related,
+                        "budget",
+                    )
+                )
 
 
 def check_layout(repo: Path, files: list[str], problems: list[Problem]) -> bool:
@@ -215,8 +245,12 @@ def check_layout(repo: Path, files: list[str], problems: list[Problem]) -> bool:
         name = rel.rsplit("/", 1)[-1]
         if rel == "AGENTS.md":
             has_root_agents = True
-        if (name == "AGENTS.md" or rel == ".mcp.json" or name in ("CLAUDE.md", "CLAUDE.local.md", "GEMINI.md")
-                or re.search(r"(^|/)(\.(agents|claude|gemini|codex|agent)|_agents?)(/|$)", rel)):
+        if (
+            name == "AGENTS.md"
+            or rel == ".mcp.json"
+            or name in ("CLAUDE.md", "CLAUDE.local.md", "GEMINI.md")
+            or re.search(r"(^|/)(\.(agents|claude|gemini|codex|agent)|_agents?)(/|$)", rel)
+        ):
             agent_files.append(rel)
         if name in ("CLAUDE.md", "CLAUDE.local.md", "GEMINI.md"):
             path = repo / rel
@@ -228,19 +262,33 @@ def check_layout(repo: Path, files: list[str], problems: list[Problem]) -> bool:
                 msg = f"{rel} - move the content to AGENTS.md next to it (Claude-only instructions: .claude/rules/*.md)"
             problems.append(Problem(rel, msg, [rel]))
         wrapped = f"/{rel}/"
-        for pattern in (".claude/skills", ".claude/commands", ".agent", ".agents/skills", ".gemini/skills",
-                        ".agents/rules", "_agent", "_agents"):
+        for pattern in (
+            ".claude/skills",
+            ".claude/commands",
+            ".agent",
+            ".agents/skills",
+            ".gemini/skills",
+            ".agents/rules",
+            "_agent",
+            "_agents",
+        ):
             marker = f"/{pattern}/"
             if marker in wrapped:
-                prefix = wrapped[:wrapped.index(marker)].strip("/")
+                prefix = wrapped[: wrapped.index(marker)].strip("/")
                 if prefix not in found.setdefault(pattern, []):
                     found[pattern].append(prefix)
 
     for prefix in found.get(".claude/skills", []):
         link = f"{with_slash(prefix)}.claude/skills"
         if not (repo / link).is_symlink():
-            problems.append(Problem(link, f"{link}/ is a directory - move the skills to {with_slash(prefix)}.agents/skills/"
-                                    " and symlink .claude/skills -> ../.agents/skills", [link]))
+            problems.append(
+                Problem(
+                    link,
+                    f"{link}/ is a directory - move the skills to {with_slash(prefix)}.agents/skills/"
+                    " and symlink .claude/skills -> ../.agents/skills",
+                    [link],
+                )
+            )
 
     def check_link(prefix: str) -> None:
         link = f"{with_slash(prefix)}.claude/skills"
@@ -248,24 +296,41 @@ def check_layout(repo: Path, files: list[str], problems: list[Problem]) -> bool:
         path = repo / link
         if path.is_symlink():
             if os.readlink(path) != "../.agents/skills":
-                problems.append(Problem(link, f"{link} points to {os.readlink(path)}, should point to ../.agents/skills",
-                                        [link, target]))
+                problems.append(
+                    Problem(
+                        link, f"{link} points to {os.readlink(path)}, should point to ../.agents/skills", [link, target]
+                    )
+                )
             if not path.is_dir():
                 problems.append(Problem(link, f"{link} is a dangling symlink (no {target})", [link, target]))
         else:
-            problems.append(Problem(link, f"no symlink {link} -> ../.agents/skills (Claude Code does not read "
-                                    ".agents/skills)", [link, target]))
+            problems.append(
+                Problem(
+                    link,
+                    f"no symlink {link} -> ../.agents/skills (Claude Code does not read .agents/skills)",
+                    [link, target],
+                )
+            )
 
     link_prefixes = list(found.get(".agents/skills", []))
-    link_prefixes += [p for p in found.get(".claude/skills", [])
-                      if p not in link_prefixes and (repo / f"{with_slash(p)}.claude/skills").is_symlink()]
+    link_prefixes += [
+        p
+        for p in found.get(".claude/skills", [])
+        if p not in link_prefixes and (repo / f"{with_slash(p)}.claude/skills").is_symlink()
+    ]
     for prefix in link_prefixes:
         check_link(prefix)
     for pattern in (".agent", "_agent", "_agents"):
         for prefix in found.get(pattern, []):
             d = f"{with_slash(prefix)}{pattern}"
-            problems.append(Problem(d, f"legacy directory {d}/ - rename to {with_slash(prefix)}.agents/ (fix the paths "
-                                    "in hooks and AGENTS.md)", [d]))
+            problems.append(
+                Problem(
+                    d,
+                    f"legacy directory {d}/ - rename to {with_slash(prefix)}.agents/ (fix the paths "
+                    "in hooks and AGENTS.md)",
+                    [d],
+                )
+            )
     for prefix in found.get(".claude/commands", []):
         d = f"{with_slash(prefix)}.claude/commands"
         problems.append(Problem(d, f"{d}/ - move the commands as skills to {with_slash(prefix)}.agents/skills/", [d]))
@@ -334,8 +399,10 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
             if not problems:
                 fh.write("Bez uwag.\n\n")  # i18n-pl
             else:
-                fh.write(f"Tryb `{mode}`. Błąd tylko dla plików zmienionych w tym PR, reszta to uwagi "  # i18n-pl
-                         "(kto dotyka, ten naprawia).\n\n| | Problem |\n|---|---|\n")  # i18n-pl
+                fh.write(
+                    f"Tryb `{mode}`. Błąd tylko dla plików zmienionych w tym PR, reszta to uwagi "  # i18n-pl
+                    "(kto dotyka, ten naprawia).\n\n| | Problem |\n|---|---|\n"
+                )  # i18n-pl
                 for p in errors + notices:
                     icon = (":x:" if mode == "enforce" else ":warning:") if p.touched else ":information_source:"
                     shown = p.message.replace("|", "/").replace("\r", " ").replace("\n", " ")
@@ -348,9 +415,15 @@ def self_test() -> int:
     """Sensitivity test: each case must give the expected exit code and output fragment."""
     import io
 
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
-           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
 
     def sh(repo: Path, *args: str) -> None:
         subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True)
@@ -368,13 +441,29 @@ def self_test() -> int:
     cases = [
         ("oversized AGENTS.md in the change", base_files, {"AGENTS.md": big}, 1, "AGENTS.md: 10001 B"),
         ("AGENTS.md at the limit", base_files, {"AGENTS.md": ok_size}, 0, "agents: ok"),
-        ("oversized AGENTS.md not touched", {**base_files, "AGENTS.md": big}, {"README.md": "x"}, 0, "notice: AGENTS.md"),
+        (
+            "oversized AGENTS.md not touched",
+            {**base_files, "AGENTS.md": big},
+            {"README.md": "x"},
+            0,
+            "notice: AGENTS.md",
+        ),
         ("long skill description", base_files, {".agents/skills/s/SKILL.md": skill(long_desc)}, 1, "201 characters"),
         ("description at the limit", base_files, {".agents/skills/s/SKILL.md": skill(ok_desc)}, 0, "agents: ok"),
-        ("folded description", base_files,
-         {".agents/skills/s/SKILL.md": "---\nname: s\ndescription: >-\n  " + "w " * 101 + "\n---\n"}, 1, "characters >"),
-        ("skill without description", base_files, {".agents/skills/s/SKILL.md": "---\nname: s\n---\n"}, 1,
-         "no `description`"),
+        (
+            "folded description",
+            base_files,
+            {".agents/skills/s/SKILL.md": "---\nname: s\ndescription: >-\n  " + "w " * 101 + "\n---\n"},
+            1,
+            "characters >",
+        ),
+        (
+            "skill without description",
+            base_files,
+            {".agents/skills/s/SKILL.md": "---\nname: s\n---\n"},
+            1,
+            "no `description`",
+        ),
         ("CLAUDE.md added", base_files, {"CLAUDE.md": "# c\n"}, 1, "CLAUDE.md - move the content"),
         ("oversized nested CLAUDE.md", base_files, {"pkg/CLAUDE.md": big}, 1, "pkg/CLAUDE.md: 10001 B"),
     ]

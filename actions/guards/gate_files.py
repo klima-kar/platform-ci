@@ -12,6 +12,7 @@ across segments; a pattern without `/` matches a file or directory name at any d
 everything below a directory it names (`scripts/ci` = `scripts/ci/**`). No `[...]` classes and no `!` negation.
 Standalone (Python 3.9+ stdlib, git), like agents_check.py; actions/guards/guards runs it.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -24,15 +25,44 @@ from pathlib import Path
 REPO_LIST = ".github/gate-files"
 DEFAULT_PATTERNS: dict[str, list[str]] = {
     "ratchet baseline": ["*baseline*", "*ratchet*", ".comment-baseline.json", ".docs-baseline.json"],
-    "exceptions": ["*allowlist*", "*exceptions*.txt", "*exceptions*.json", "*exceptions*.toml", "*exceptions*.yml",
-                   "*exceptions*.yaml", ".gitleaks.toml", ".gitleaksignore", "zizmor.yml", ".zizmor.yml",
-                   ".github/actionlint.yaml", ".github/actionlint.yml", ".github/comment-policy.json",
-                   ".github/docs-budget.json"],
-    "hooks": [".agents/hooks/**", ".claude/hooks/**", ".claude/settings.json", ".agents/hooks.json", ".codex/**",
-              ".pre-commit-config.yaml", ".githooks/**", ".husky/**"],
+    "exceptions": [
+        "*allowlist*",
+        "*exceptions*.txt",
+        "*exceptions*.json",
+        "*exceptions*.toml",
+        "*exceptions*.yml",
+        "*exceptions*.yaml",
+        ".gitleaks.toml",
+        ".gitleaksignore",
+        "zizmor.yml",
+        ".zizmor.yml",
+        ".github/actionlint.yaml",
+        ".github/actionlint.yml",
+        ".github/comment-policy.json",
+        ".github/docs-budget.json",
+    ],
+    "hooks": [
+        ".agents/hooks/**",
+        ".claude/hooks/**",
+        ".claude/settings.json",
+        ".agents/hooks.json",
+        ".codex/**",
+        ".pre-commit-config.yaml",
+        ".githooks/**",
+        ".husky/**",
+    ],
     "verification command": ["bin/verify*", "**/skills/verify/**"],
-    "CI": [".github/workflows/**", ".github/actions/**", ".github/CODEOWNERS", "CODEOWNERS", REPO_LIST,
-           "agents_check.py", "gate_files.py", "check_comments.py", "docs_check.py"],
+    "CI": [
+        ".github/workflows/**",
+        ".github/actions/**",
+        ".github/CODEOWNERS",
+        "CODEOWNERS",
+        REPO_LIST,
+        "agents_check.py",
+        "gate_files.py",
+        "check_comments.py",
+        "docs_check.py",
+    ],
 }
 
 
@@ -56,8 +86,9 @@ def glob_to_regex(pattern: str) -> re.Pattern[str]:
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *args],
-                            capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.quotePath=false", *args], capture_output=True, text=True, check=False
+    )
     if check and result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {result.stderr.strip()}")
     return result
@@ -69,8 +100,11 @@ def repo_patterns(repo: Path, base: str) -> list[str] | None:
     if result.returncode != 0:
         listed = git(repo, "ls-tree", "--name-only", base, "--", REPO_LIST, check=False).stdout.strip()
         return None if listed else []
-    return [line.strip() for line in result.stdout.splitlines()
-            if line.strip().strip("/") and not line.lstrip().startswith("#")]
+    return [
+        line.strip()
+        for line in result.stdout.splitlines()
+        if line.strip().strip("/") and not line.lstrip().startswith("#")
+    ]
 
 
 def changed_files(repo: Path, base: str) -> list[str]:
@@ -115,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     repo = Path(args.repo)
     if not repo.is_dir():
         parser.error(f"not a directory: {repo}")
+
     def warn(text: str) -> None:
         print(f"::warning title=gate files::{escape(text)}" if args.github else f"warning: {text}")
 
@@ -137,9 +172,11 @@ def main(argv: list[str] | None = None) -> int:
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if args.github and summary and hits:
         with open(summary, "a", encoding="utf-8") as fh:
-            fh.write("### :warning: PR zmienia pliki własnej bramki\n\n"  # i18n-pl
-                     "Zmiana nie ocenia samej siebie: opisz w PR, dlaczego te pliki się zmieniają. "  # i18n-pl
-                     "Kontrole czytają je z gałęzi bazowej.\n\n| Plik | Rodzaj |\n|---|---|\n")  # i18n-pl
+            fh.write(
+                "### :warning: PR zmienia pliki własnej bramki\n\n"  # i18n-pl
+                "Zmiana nie ocenia samej siebie: opisz w PR, dlaczego te pliki się zmieniają. "  # i18n-pl
+                "Kontrole czytają je z gałęzi bazowej.\n\n| Plik | Rodzaj |\n|---|---|\n"
+            )  # i18n-pl
             for path, category in hits:
                 shown = path.replace("|", "/").replace("`", "'").replace("\r", " ").replace("\n", " ")
                 fh.write(f"| `{shown}` | {category} |\n")

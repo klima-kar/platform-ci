@@ -4,6 +4,7 @@ the place of the guards step.
 
 Run: python3 -m unittest discover -s tests
 """
+
 from __future__ import annotations
 
 import os
@@ -35,29 +36,45 @@ class ScopeTest(unittest.TestCase):
         for rel in ("README.md", "src/app.py", "docs/old.md"):
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)
             (repo / rel).write_text("a\n", encoding="utf-8")
-        git(repo, "add", "-A"); git(repo, "commit", "-qm", "base")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "base")
         git(repo, "checkout", "-qb", "pr")
         for rel in changed:
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)
             with open(repo / rel, "a", encoding="utf-8") as fh:
                 fh.write("change\n")
-        git(repo, "add", "-A"); git(repo, "commit", "-q", "--allow-empty", "-m", "pr")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "pr")
         git(repo, "checkout", "-q", "main")
         (repo / "src" / "moved.py").write_text("b\n", encoding="utf-8")
-        git(repo, "add", "-A"); git(repo, "commit", "-qm", "main moved")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "main moved")
         git(repo, "merge", "-q", "--no-ff", "-m", "merge", "pr")
         return repo
 
-    def scope(self, repo: Path, docs_paths: str, event: str = "pull_request",
-              path: str | None = None) -> tuple[str, str]:
+    def scope(
+        self, repo: Path, docs_paths: str, event: str = "pull_request", path: str | None = None
+    ) -> tuple[str, str]:
         (self.tmp / "step-times").write_text("checkout 1000\n", encoding="utf-8")
         (self.tmp / "output").unlink(missing_ok=True)
-        env = {**ENV, "DOCS_PATHS": docs_paths, "GITHUB_EVENT_NAME": event, "GITHUB_OUTPUT": str(self.tmp / "output"),
-               "GITHUB_STEP_SUMMARY": str(self.tmp / "summary"), "RUNNER_TEMP": str(self.tmp)}
+        env = {
+            **ENV,
+            "DOCS_PATHS": docs_paths,
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_OUTPUT": str(self.tmp / "output"),
+            "GITHUB_STEP_SUMMARY": str(self.tmp / "summary"),
+            "RUNNER_TEMP": str(self.tmp),
+        }
         if path:
             env["PATH"] = f"{path}:{os.environ['PATH']}"
-        result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(self.tmp / "scope.sh")],
-                                cwd=repo, env=env, capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(self.tmp / "scope.sh")],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return outputs(self.tmp)["docs-only"], result.stdout
 
@@ -103,23 +120,44 @@ class GuardsStepTest(unittest.TestCase):
     text = WORKFLOW.read_text(encoding="utf-8")
 
     def test_guards_run_after_checkout_and_before_anything_writes_to_the_tree(self):
-        order = [self.text.index(marker) for marker in
-                 ("actions/checkout@", "id: scope", "uses: $/actions/guards", "id: build", "Tests in containers")]
+        order = [
+            self.text.index(marker)
+            for marker in (
+                "actions/checkout@",
+                "id: scope",
+                "uses: $/actions/guards",
+                "id: build",
+                "Tests in containers",
+            )
+        ]
         self.assertEqual(order, sorted(order))
-        guards = self.text[self.text.index("uses: $/actions/guards") - 80:self.text.index("uses: $/actions/guards")]
+        guards = self.text[self.text.index("uses: $/actions/guards") - 80 : self.text.index("uses: $/actions/guards")]
         self.assertNotIn("if:", guards)
 
     def test_tests_still_run_when_guards_fail(self):
-        self.assertIn("if: ${{ !cancelled() && steps.scope.outcome == 'success' && steps.scope.outputs.docs-only != "
-                      "'true' }}", self.text)
+        self.assertIn(
+            "if: ${{ !cancelled() && steps.scope.outcome == 'success' && steps.scope.outputs.docs-only != 'true' }}",
+            self.text,
+        )
         self.assertIn("if: ${{ !cancelled() && steps.build.outcome == 'success' }}", self.text)
 
     def test_checkout_depth_serves_the_guards(self):
-        checkout = self.text[self.text.index("actions/checkout@"):self.text.index("id: scope")]
+        checkout = self.text[self.text.index("actions/checkout@") : self.text.index("id: scope")]
         self.assertIn("fetch-depth: 2", checkout)
 
     def test_runner_defaults_to_the_callers_variable(self):
         self.assertIn("runs-on: ${{ fromJSON(inputs.runs-on || vars.CI_RUNS_ON || '\"ubuntu-latest\"') }}", self.text)
+
+
+class CheckoutTest(unittest.TestCase):
+    def test_no_checkout_leaves_the_token_behind(self):
+        """zizmor reports a missing `persist-credentials`, but accepts an explicit `true`."""
+        for workflow in sorted(WORKFLOW.parent.glob("*.yml")):
+            steps = workflow.read_text(encoding="utf-8").split("uses: actions/checkout@")[1:]
+            with self.subTest(workflow.name):
+                self.assertTrue(steps)
+                for step in steps:
+                    self.assertIn("persist-credentials: false", step.split("\n      - ")[0])
 
 
 if __name__ == "__main__":
