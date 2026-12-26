@@ -156,6 +156,11 @@ class GateFilesTest(unittest.TestCase):
         code, out = self.run_script()
         self.assertNotIn("new/a.cfg", out)
 
+    def test_local_run_sees_files_not_yet_added(self):
+        self.write("bin/verify")
+        _, out = self.run_script()
+        self.assertIn("warning: bin/verify", out)
+
     def test_summary(self):
         self.write("mypy-baseline.txt").commit()
         summary = Path(self.tmp.name) / "summary.md"

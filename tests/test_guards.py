@@ -320,6 +320,14 @@ class ActionStepTest(unittest.TestCase):
             log,
         )
 
+    def test_merge_checkout_does_not_need_the_base_of_the_event(self):
+        """GitHub rebuilds the merge ref when main moves; the event still names the older base."""
+        origin = Origin(self.tmp, {}, {"ok.py": "print(1)\n"})
+        repo = origin.checkout(self.tmp / "co", depth=2)
+        rc, log = self.step(repo, base="0" * 40, head=origin.head)
+        self.assertEqual(rc, 0, log)
+        self.assertIn("base HEAD^1", log)
+
     def test_head_checkout_uses_the_pr_base(self):
         origin = Origin(self.tmp, {}, {"ok.py": "print(1)\n"})
         repo = self.tmp / "full"
