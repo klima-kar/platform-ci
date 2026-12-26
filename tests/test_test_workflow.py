@@ -149,5 +149,16 @@ class GuardsStepTest(unittest.TestCase):
         self.assertIn("runs-on: ${{ fromJSON(inputs.runs-on || vars.CI_RUNS_ON || '\"ubuntu-latest\"') }}", self.text)
 
 
+class CheckoutTest(unittest.TestCase):
+    def test_no_checkout_leaves_the_token_behind(self):
+        """zizmor reports a missing `persist-credentials`, but accepts an explicit `true`."""
+        for workflow in sorted(WORKFLOW.parent.glob("*.yml")):
+            steps = workflow.read_text(encoding="utf-8").split("uses: actions/checkout@")[1:]
+            with self.subTest(workflow.name):
+                self.assertTrue(steps)
+                for step in steps:
+                    self.assertIn("persist-credentials: false", step.split("\n      - ")[0])
+
+
 if __name__ == "__main__":
     unittest.main()
