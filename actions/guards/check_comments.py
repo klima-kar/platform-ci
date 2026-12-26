@@ -966,8 +966,8 @@ def closed_blocks(
             at = end.end()
             continue
         at = start.start() + 1
-        # WHY: a quoted note in {% comment "..." %} can hold a whole block, so look from inside the opener.
-        if not closer.search(text, at):
+        # WHY: no later opener ends sooner, except inside the quoted note of {% comment "..." %}: it can hold a whole block.
+        if kind != "comment" or not closer.search(text, at):
             del blocks[kind]
 
 
