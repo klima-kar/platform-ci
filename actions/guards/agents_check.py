@@ -12,7 +12,7 @@ tree) touches its file; other problems are notices. Without --base everything is
 Modes: observe (default; errors are reported as warnings, exit 0) and enforce (errors fail, exit 1).
 --self-test runs the sensitivity test: synthetic repositories that must trip the check (exit 2 when they do not).
 
-Standalone on purpose (Python 3.9+ stdlib, git); actions/guards/guards runs it with the other checkers (README.md).
+Standalone on purpose (Python 3.9+ stdlib, git); actions/guards/guards runs it with the other checkers.
 Read only; runs nothing from the repository.
 Exit: 0 = ok or observe mode, 1 = errors in enforce mode, 2 = usage error or failed self-test.
 """
@@ -162,6 +162,15 @@ def quoted_scalar(joined: str) -> str:
     return value
 
 
+def link_target(path: Path) -> Path:
+    try:
+        os.stat(path)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise
+    return path.resolve(strict=False)
+
+
 def check_budget(repo: Path, files: list[str], problems: list[Problem]) -> None:
     root = repo.resolve()
     for rel in files:
@@ -178,14 +187,7 @@ def check_budget(repo: Path, files: list[str], problems: list[Problem]) -> None:
             continue
         if path.is_symlink() or path.parent.is_symlink():
             try:
-                os.stat(path)
-            except OSError as exc:
-                if exc.errno == errno.ELOOP:
-                    problems.append(Problem(rel, f"{rel}: a symlink loop", related, "budget"))
-                    continue
-            try:
-                target = path.resolve(strict=False)
-                related.append(target.relative_to(root).as_posix())
+                related.append(link_target(path).relative_to(root).as_posix())
             except (OSError, RuntimeError):
                 problems.append(Problem(rel, f"{rel}: a symlink loop", related, "budget"))
                 continue
@@ -411,6 +413,10 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
     return 1 if errors and mode == "enforce" else 0
 
 
+class Link(str):
+    """Target of a symbolic link in a self-test repository."""
+
+
 def self_test() -> int:
     """Sensitivity test: each case must give the expected exit code and output fragment."""
     import io
@@ -458,6 +464,32 @@ def self_test() -> int:
         ),
         ("CLAUDE.md added", base_files, {"CLAUDE.md": "# c\n"}, 1, "CLAUDE.md - move the content"),
         ("oversized nested CLAUDE.md", base_files, {"pkg/CLAUDE.md": big}, 1, "pkg/CLAUDE.md: 10001 B"),
+        ("symlink loop", base_files, {"pkg/AGENTS.md": Link("AGENTS.md")}, 1, "pkg/AGENTS.md: a symlink loop"),
+        ("link outside", base_files, {"pkg/AGENTS.md": Link("../../x")}, 1, "a symlink outside the repository"),
+        ("dangling link", base_files, {"pkg/AGENTS.md": Link("x")}, 1, "pkg/AGENTS.md: a dangling symlink"),
+        ("no frontmatter", base_files, {".agents/skills/s/SKILL.md": "body\n"}, 1, "no YAML frontmatter"),
+        ("CLAUDE.md as a link", base_files, {"CLAUDE.md": Link("AGENTS.md")}, 1, "CLAUDE.md - a symlink; remove it"),
+        ("skills in .claude", base_files, {"p/.claude/skills/s/SKILL.md": skill("d")}, 1, "p/.claude/skills/ is a dir"),
+        (
+            "wrong skills link",
+            base_files,
+            {".claude/skills": Link("../skills")},
+            1,
+            ".claude/skills points to ../skills",
+        ),
+        (
+            "dangling skills link",
+            base_files,
+            {"p/.claude/skills": Link("../.agents/skills")},
+            1,
+            "(no p/.agents/skills)",
+        ),
+        ("no skills link", base_files, {"p/.agents/skills/s/SKILL.md": skill("d")}, 1, "no symlink p/.claude/skills"),
+        ("legacy directory", base_files, {".agent/a.md": "x\n"}, 1, "legacy directory .agent/"),
+        ("commands", base_files, {".claude/commands/a.md": "x\n"}, 1, ".claude/commands/ - move the commands"),
+        ("Gemini skills", base_files, {".gemini/skills/s/SKILL.md": skill("d")}, 1, ".gemini/skills/ - move to"),
+        ("rules", base_files, {".agents/rules/a.md": "x\n"}, 1, ".agents/rules/ - only Antigravity"),
+        ("no AGENTS.md", {"README.md": "x\n"}, {".mcp.json": "{}\n"}, 1, "no AGENTS.md in the root"),
     ]
 
     def commits() -> bytes:
@@ -469,9 +501,9 @@ def self_test() -> int:
                 if ref != f"base-{n}":
                     out.write(f"from refs/heads/base-{n}\n".encode())
                 for rel, text in files.items():
-                    data = text.encode()
-                    out.write(f"M 100644 inline {rel}\ndata {len(data)}\n".encode() + data + b"\n")
-                if ref == f"base-{n}":
+                    data, kind = text.encode(), "120000" if isinstance(text, Link) else "100644"
+                    out.write(f"M {kind} inline {rel}\ndata {len(data)}\n".encode() + data + b"\n")
+                if ref == f"base-{n}" and ".agents/skills/s/SKILL.md" in files:
                     out.write(b"M 120000 inline .claude/skills\ndata 17\n../.agents/skills\n")
         return out.getvalue()
 

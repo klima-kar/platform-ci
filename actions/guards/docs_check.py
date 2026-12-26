@@ -680,6 +680,16 @@ def self_test() -> int:
             "120 B > max_total_bytes 100 B",
         ),
         ("status heading added", readme, {"docs/a.md": "# a\n\n## Status\n"}, 1, "docs/a.md:3: history/status prose"),
+        ("dated status", readme, {"docs/a.md": "Stan na 2026-01-02: ok\n"}, 1, "docs/a.md:1: history/status prose"),
+        ("unbuilt feature", readme, {"docs/a.md": "Not built yet.\n"}, 1, "docs/a.md:1: history/status prose"),
+        ("section of a former spec", readme, {"docs/a.md": "See SPEC §4.\n"}, 1, "docs/a.md:1: history/status prose"),
+        (
+            "document in git history",
+            readme,
+            {"docs/a.md": "git show 0123abc:docs/SPEC.md\n"},
+            1,
+            "docs/a.md:1: history/status prose",
+        ),
         ("status heading in a fence", readme, {"docs/a.md": "# a\n\n```md\n## Status\n```\n"}, 0, "docs-budget: ok"),
         (
             "old status heading, new line",

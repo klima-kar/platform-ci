@@ -14,6 +14,9 @@ esac
 tool() { uv run --locked --quiet "$@"; }
 
 tests() {
+  # WHY: the callers' runners may have only Python 3.9; ruff sees its syntax, only that interpreter sees its library.
+  GUARDS_PYTHON=$(uv run --no-project --managed-python --python 3.9 python -c 'import sys; print(sys.executable)')
+  export GUARDS_PYTHON
   # shellcheck disable=SC2016
   printf '%s\0' tests/test*.py | xargs -0 -P 4 -I{} bash -c '
     out=$(python3 -m unittest discover -s tests -p "${1#tests/}" 2>&1) || { printf "== %s\n%s\n" "$1" "$out"; exit 1; }
@@ -37,5 +40,14 @@ tool shellcheck actions/guards/guards bin/verify
 tool actionlint
 tool zizmor --no-progress .
 tests
+
+branch=${GITHUB_HEAD_REF:-$(git branch --show-current)}
+case $branch in
+  agent/* | dependabot/* | main | "") ;;
+  *)
+    echo "branch $branch: name it agent/<topic> before the PR (git branch -m), CI rejects other names" >&2
+    if [ -n "${CI:-}" ]; then exit 1; fi
+    ;;
+esac
 
 if [ -z "${CI:-}" ]; then actions/guards/guards . --base origin/main; fi
