@@ -3,6 +3,7 @@ on:
   workflow_call:
     inputs:
       context:
+        description: build context, a directory from the repository root
         type: string
         default: .
       dockerfile:
@@ -19,8 +20,9 @@ on:
         default: ""
       paths:
         description: >-
-          patterns separated by spaces, e.g. "Dockerfile src/ *.toml"; a pull request that changes none of them skips the
-          build (and so does a push with every-push false); empty = always build
+          patterns separated by spaces or new lines, e.g. "Dockerfile src/ *.toml" (dir/ = everything below it, otherwise
+          a bash glob of the whole path, where * also crosses /); a pull request that changes none of them skips the
+          build (and so does a push with every-push false); empty = always build, and so does an unknown or truncated list
         type: string
         default: ""
       every-push:
@@ -32,13 +34,14 @@ on:
         type: string
         default: ""
       runs-on:
-        description: runner (JSON), e.g. '["self-hosted","linux"]'; empty = the repository variable CI_RUNS_ON, else "ubuntu-latest"
+        description: runner (JSON), e.g. '["self-hosted","linux"]'; empty = the repository variable CI_RUNS_ON, else "ubuntu-latest"; public repositories never use self-hosted
         type: string
         default: ""
       prune-keep:
         description: >-
-          GHCR retention after the push - keep the newest N tagged versions (plus the digest just pushed), delete older
-          tagged and untagged versions older than 24 h; '0' disables. Private packages only
+          GHCR retention after the push - keep the newest N tagged versions (plus the digest just pushed and every X.Y.Z
+          tag), delete older tagged and untagged versions older than 24 h; '0' disables. N must cover the builds since the
+          last deployment. Private packages only; the repository needs the Admin role in the package's Actions access
         type: string
         default: "10"
     outputs:

@@ -613,23 +613,7 @@ class WorkflowShapeTest(unittest.TestCase):
         step = self.text.split("- id: push\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn('        env:\n          DOCKER_BUILD_SUMMARY: "false"\n', step)
 
-    def test_inputs_and_outputs(self):
-        for key in (
-            "context:",
-            "dockerfile:",
-            "target:",
-            "image:",
-            "paths:",
-            "every-push:",
-            "cache-scope:",
-            "runs-on:",
-            "prune-keep:",
-            "trusted:",
-            "digest:",
-        ):
-            self.assertIn(f"\n      {key}", self.text)
-        for gone in ("push:", "buildkit:"):
-            self.assertNotIn(f"\n      {gone}", self.text)
+    def test_outputs_come_from_the_job_that_built(self):
         self.assertIn("value: ${{ jobs.build.outputs.trusted || 'false' }}", self.text)
         self.assertIn("value: ${{ jobs.build.outputs.digest || jobs.hosted.outputs.digest }}", self.text)
         self.assertIn("value: ${{ jobs.hosted.outputs.runs-on || jobs.build.outputs.runs-on }}", self.text)

@@ -3,15 +3,18 @@ on:
   workflow_call:
     inputs:
       compose-file:
-        description: compose file with the test service (path from the repo root)
+        description: compose file from the repository root; its x-platform.test names the test service (default test)
         type: string
         default: compose.dev.yml
       runs-on:
-        description: runner (JSON), e.g. '["self-hosted","linux"]'; empty = the repository variable CI_RUNS_ON, else "ubuntu-latest"
+        description: runner (JSON), e.g. '["self-hosted","linux"]'; empty = the repository variable CI_RUNS_ON, else "ubuntu-latest"; public repositories never use self-hosted
         type: string
         default: ""
       docs-paths:
-        description: 'documentation-only patterns separated by spaces, e.g. "*.md docs/ LICENSE"; empty = always test'
+        description: >-
+          documentation-only patterns separated by spaces or new lines, e.g. "*.md docs/ LICENSE" (dir/ = everything below
+          it, otherwise a bash glob of the whole path, where * also crosses /); a pull request that changes nothing else
+          skips the tests, never the guards; empty = always test
         type: string
         default: ""
 permissions:
