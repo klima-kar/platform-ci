@@ -473,6 +473,7 @@ class LanguageTest(unittest.TestCase):
                 f"unclosed {opener}": ("a.html", opener * (1_000_000 // len(opener)))
                 for opener in ("<!--", "{#", "{% comment %}", "<script>", "<style>", "<script", "<style")
             },
+            "openers that share one end": ("a.html", "<script" * 140_000 + "</script>"),
             "unclosed tags in a script": ("a.html", "<script>" + "{# {{ {% " * 100_000 + "</script>"),
         }
         code = "import sys, check_comments as c; c.disallowed_comments(sys.argv[1], sys.stdin.read(), c.Policy())"
