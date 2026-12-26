@@ -635,6 +635,10 @@ class WorkflowShapeTest(unittest.TestCase):
 
     text = WORKFLOW.read_text(encoding="utf-8")
 
+    def test_no_build_record_is_exported_after_the_build(self):
+        step = self.text.split("- id: push\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn('        env:\n          DOCKER_BUILD_SUMMARY: "false"\n', step)
+
     def test_inputs_and_outputs(self):
         for key in (
             "context:",
