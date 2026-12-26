@@ -1,0 +1,18 @@
+[project]
+name = "platform-ci"
+version = "0"
+requires-python = ">=3.10"
+
+[dependency-groups]
+dev = ["actionlint-py", "ruff", "shellcheck-py", "zizmor"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["B905", "E501", "E741"]

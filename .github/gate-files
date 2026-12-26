@@ -1,0 +1,4 @@
+bin/verify
+pyproject.toml
+.github/actionlint.yaml
+.github/gate-files
