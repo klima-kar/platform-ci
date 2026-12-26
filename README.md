@@ -41,7 +41,7 @@ jobs:
       pull-requests: read
 ```
 
-Na PR zajmuje to dwa joby runnera (`test`, potem `build` albo jego pominięcie w kilka sekund), na pushu trzy (`test`, `route`, `build`). Drugi obraz: kolejny job `build-<wariant>` z `image`/`dockerfile`/`target`. Repo bez obrazu: sam job `test` albo krok `actions/guards` we własnym jobie.
+Na PR zajmuje to dwa joby runnera (`test`, potem `build` albo jego pominięcie w kilka sekund), na pushu też dwa. Drugi obraz: kolejny job `build-<wariant>` z `image`/`dockerfile`/`target`. Repo bez obrazu: sam job `test` albo krok `actions/guards` we własnym jobie.
 
 **Runner:** wejście `runs-on` (JSON, np. `'["self-hosted","linux"]'`) jest opcjonalne. Puste = zmienna repo projektu `CI_RUNS_ON`, a bez niej `"ubuntu-latest"`. Zmiana runnera projektu to zmiana jednej zmiennej, bez edycji workflowu. Repo publiczne przyjmujące PR z forków nie powinno kierować ich na runnery self-hosted.
 
@@ -65,7 +65,7 @@ Wyniki: `image`, `digest` (`sha256:…`, pusty, gdy nic nie opublikowano), `trus
 - **Publikacja tylko na pushu na gałąź domyślną:** tag `sha-<commit>`, artefakt digestu i retencja GHCR. Każde inne zdarzenie (PR, push na inną gałąź, ręczne uruchomienie) = sam build bez logowania do GHCR. Na harmonogramie (`schedule`) job budowy jest pomijany i nie zajmuje runnera: nocny przebieg wywołującego nie buduje obrazów.
 - **`paths` na PR:** gdy żaden zmieniony plik PR (lista z API, z poprzednią nazwą przy zmianie nazwy) nie pasuje, obraz nie jest budowany, a job kończy się na zielono. Brak listy, błąd API albo ≥ 3000 ścieżek = build.
 - **`paths` na pushu:** push zawsze buduje; przy `every-push: false` wzorce sprawdzają zakres pushu (`before...sha` z API). Nieznany lub zerowy `before`, błąd porównania, push nie fast-forward albo ≥ 300 ścieżek = build.
-- **Joby:** PR to jeden job (`route` pominięty). Na pushu na gałąź domyślną job `route` ([`actions/route`](actions/route)) decyduje o zaufaniu: zaufany build zostaje na runnerze projektu, niezaufany na runnerze self-hosted idzie na `ubuntu-latest`. „Re-run failed jobs” przez kogoś spoza właściciela i pierwotnego autora zatrzymuje się przed poświadczeniami.
+- **Joby:** jeden job, na PR i na pushu. Na pushu na gałąź domyślną job zaczyna od decyzji o zaufaniu ([`actions/route`](actions/route)), przed checkoutem i poświadczeniami: zaufany build robi od razu, niezaufany na runnerze self-hosted oddaje jobowi `hosted` na `ubuntu-latest` (poza tym pominiętemu, bez runnera). Każde ponowienie decyduje od nowa, także „Re-run failed jobs”.
 - **Cache:** na runnerach GitHuba cache GHA w zakresie `cache-scope` (dwa obrazy z jednego repo nie nadpisują sobie cache); na self-hosted lokalny BuildKit demona. Poświadczenia GHCR na self-hosted tylko w `DOCKER_CONFIG` joba.
 - **Artefakt digestu:** `image-digest-<obraz>-sha256-<hex>` z plikiem `image-digest.txt` (`<image>@sha256:<hex>`), retencja 90 dni.
 - **Retencja GHCR (`prune-keep`, `0` = wyłączona):** po pushu zostaje N najnowszych wersji z tagiem, właśnie zbudowany digest i każdy obraz z tagiem `X.Y.Z` (dawne wydania); starsze wersje z tagiem i bez tagu starsze niż 24 h są usuwane. N musi pokryć buildy od ostatniego wdrożenia. Pakiety publiczne są pomijane. Błąd API (np. 403 bez roli *Admin* w *Package settings → Manage Actions access*) to tylko ostrzeżenie.
