@@ -44,9 +44,11 @@ py=${PYTHON:-python3}
 names=() results=()
 group() { [ "${#github[@]}" -eq 0 ] || echo "::$1::${2:-}"; }
 
+logs=$(mktemp -d) || exit 2
+trap 'rm -rf "$logs"' EXIT
+
 checker() {
   local name=$1 script=$2 mode=$3 rc=0 out
-  if [ "$mode" = off ]; then names+=("$name") results+=(off); return 0; fi
   group group "guards: $name"
   out=$("$py" "$here/$script" --self-test 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -57,21 +59,39 @@ checker() {
     "$py" "$here/$script" "$repo" ${base:+--base "$base"} --mode "$mode" ${github[@]+"${github[@]}"} || rc=$?
   fi
   group endgroup
-  names+=("$name") results+=("$rc")
+  return "$rc"
 }
 
-checker agents agents_check.py "$agents"
-if [ -n "$base" ]; then
-  rc=0
+gate_files() {
+  local rc=0
   group group "guards: gate files"
   "$py" "$here/gate_files.py" "$repo" --base "$base" ${github[@]+"${github[@]}"} || rc=$?
   group endgroup
-  names+=("gate files") results+=("$rc")
-else
-  names+=("gate files") results+=(skipped)
-fi
-checker comments check_comments.py "$comments"
-checker "docs budget" docs_check.py "$docs"
+  return "$rc"
+}
+
+pids=()
+start() {
+  local name=$1 skip=$2; shift 2
+  names+=("$name") results+=("$skip")
+  if [ -n "$skip" ]; then pids+=(""); return 0; fi
+  # WHY: each checker has its own summary file, because parallel appends to the shared one could mix.
+  GITHUB_STEP_SUMMARY=${GITHUB_STEP_SUMMARY:+$logs/${#pids[@]}.summary} "$@" > "$logs/${#pids[@]}" 2>&1 &
+  pids+=("$!")
+}
+off() { [ "$1" != off ] || echo off; }
+
+start agents "$(off "$agents")" checker agents agents_check.py "$agents"
+start "gate files" "$([ -n "$base" ] || echo skipped)" gate_files
+start comments "$(off "$comments")" checker comments check_comments.py "$comments"
+start "docs budget" "$(off "$docs")" checker "docs budget" docs_check.py "$docs"
+for i in "${!pids[@]}"; do
+  [ -n "${pids[$i]}" ] || continue
+  rc=0; wait "${pids[$i]}" || rc=$?
+  results[i]=$rc
+  cat "$logs/$i"
+  [ ! -s "$logs/$i.summary" ] || cat "$logs/$i.summary" >> "$GITHUB_STEP_SUMMARY"
+done
 
 failed=0 table=""
 for i in "${!names[@]}"; do
