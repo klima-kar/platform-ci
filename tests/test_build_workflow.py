@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of the `run:` blocks of .github/workflows/build.yml: the runner of job `route` (step r), the image name (step
+"""Tests of the `run:` blocks of .github/workflows/build.yml: where a push is built (step gate), the image name (step
 name), the `paths` decision (step paths), the digest artifact (step artifact) and the GHCR retention (step prune).
 
 The real step scripts are extracted from the workflow and run like the runner does (bash -e) against a fake `gh` on
@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -351,15 +352,15 @@ class PruneTest(unittest.TestCase):
 
 
 class RunnerTest(unittest.TestCase):
-    """Job route, step r: trusted pushes keep the runner, untrusted ones on a self-hosted runner go to ubuntu-latest."""
+    """Step gate: trusted pushes build where they are, untrusted ones on a self-hosted runner go to job hosted."""
 
     SELF_HOSTED = '["self-hosted","ci-runner"]'
 
-    def runner(self, trusted: str, environment: str = "self-hosted", runs_on: str = SELF_HOSTED) -> tuple[dict, str]:
+    def gate(self, trusted: str, environment: str = "self-hosted", runs_on: str = SELF_HOSTED) -> tuple[dict, str]:
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)
             result, gh = run_step(
-                "r",
+                "gate",
                 tmp,
                 {},
                 {"RUNS_ON": runs_on, "TRUSTED": trusted, "WHY": "because", "RUNNER_ENVIRONMENT": environment},
@@ -369,20 +370,24 @@ class RunnerTest(unittest.TestCase):
             return outputs(tmp), result.stdout
 
     def test_trusted_push_keeps_the_self_hosted_runner(self):
-        out, log = self.runner("true")
-        self.assertEqual(out, {"runs-on": self.SELF_HOSTED})
-        self.assertIn("::notice::build: ", log)
+        out, log = self.gate("true")
+        self.assertEqual(out, {"elsewhere": "false"})
+        self.assertIn(f"::notice::build: {self.SELF_HOSTED}, local BuildKit (because)", log)
 
     def test_untrusted_push_on_self_hosted_goes_to_ubuntu_latest(self):
         for environment in ("self-hosted", ""):
             with self.subTest(environment=environment):
-                out, log = self.runner("false", environment)
-                self.assertEqual(out, {"runs-on": '"ubuntu-latest"'})
+                out, log = self.gate("false", environment)
+                self.assertEqual(out, {"elsewhere": "true"})
                 self.assertIn("::warning::build on ubuntu-latest: because", log)
 
     def test_github_hosted_runner_needs_no_gate(self):
-        out, _ = self.runner("false", "github-hosted", '"ubuntu-24.04"')
-        self.assertEqual(out, {"runs-on": '"ubuntu-24.04"'})
+        out, _ = self.gate("false", "github-hosted", '"ubuntu-24.04"')
+        self.assertEqual(out, {"elsewhere": "false"})
+
+    def test_no_answer_about_trust_is_untrusted(self):
+        out, _ = self.gate("")
+        self.assertEqual(out, {"elsewhere": "true"})
 
 
 class PathsTest(unittest.TestCase):
@@ -528,37 +533,6 @@ class PathsTest(unittest.TestCase):
                 self.assertIn(why, log)
 
 
-class RerunTest(unittest.TestCase):
-    """Step rerun: "Re-run failed jobs" keeps route's outputs, the build job checks the triggering actor again."""
-
-    def rerun(self, actor: str, triggering: str) -> subprocess.CompletedProcess:
-        with tempfile.TemporaryDirectory() as name:
-            result, _ = run_step(
-                "rerun", Path(name), {}, {"OWNER": "karpiq24", "GITHUB_ACTOR": actor, "TRIGGERING": triggering}
-            )
-            return result
-
-    def test_owner_or_original_actor_passes(self):
-        for actor, triggering in (
-            ("karpiq24", "karpiq24"),
-            ("devbox-bot[bot]", "devbox-bot[bot]"),
-            ("devbox-bot[bot]", "karpiq24"),
-        ):
-            with self.subTest(actor=actor, triggering=triggering):
-                self.assertEqual(self.rerun(actor, triggering).returncode, 0)
-
-    def test_foreign_partial_rerun_fails_before_credentials(self):
-        result = self.rerun("karpiq24", "devbox-bot[bot]")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("job re-run by devbox-bot[bot] of a run by karpiq24", result.stdout)
-        lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
-        at = {
-            marker: next(n for n, line in enumerate(lines) if marker in line)
-            for marker in ("- id: rerun", "docker/login-action@", "- id: push")
-        }
-        self.assertLess(at["- id: rerun"], min(at["docker/login-action@"], at["- id: push"]))
-
-
 class NameTest(unittest.TestCase):
     def name(self, image: str = "", scope: str = "") -> tuple[subprocess.CompletedProcess, dict]:
         with tempfile.TemporaryDirectory() as name:
@@ -656,25 +630,41 @@ class WorkflowShapeTest(unittest.TestCase):
             self.assertIn(f"\n      {key}", self.text)
         for gone in ("push:", "buildkit:"):
             self.assertNotIn(f"\n      {gone}", self.text)
-        self.assertIn("value: ${{ jobs.route.outputs.trusted || 'false' }}", self.text)
-        self.assertIn("value: ${{ jobs.build.outputs.runs-on }}", self.text)
+        self.assertIn("value: ${{ jobs.build.outputs.trusted || 'false' }}", self.text)
+        self.assertIn("value: ${{ jobs.build.outputs.digest || jobs.hosted.outputs.digest }}", self.text)
+        self.assertIn("value: ${{ jobs.hosted.outputs.runs-on || jobs.build.outputs.runs-on }}", self.text)
 
     def test_runner_defaults_to_the_callers_variable(self):
         default = "inputs.runs-on || vars.CI_RUNS_ON || '\"ubuntu-latest\"'"
-        self.assertEqual(self.text.count(default), 4)
+        self.assertEqual(self.text.count(default), 3)
         self.assertIn(f"runs-on: ${{{{ fromJSON({default}) }}}}", self.text)
-        self.assertIn(f"runs-on: ${{{{ fromJSON(needs.route.outputs.runs-on || {default}) }}}}", self.text)
 
-    def test_route_only_on_a_push_to_the_default_branch(self):
+    def steps(self) -> list[str]:
+        body = self.text.split("    steps: &steps\n", 1)[1].split("\n  hosted:\n", 1)[0]
+        return [step for step in re.split(r"(?m)^(?=      - )", body) if step.startswith("      - ")]
+
+    def test_one_job_decides_and_builds(self):
         on_default = "github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
-        self.assertIn(f"  route:\n    if: {on_default}\n", self.text)
-        self.assertIn(f"      PUBLISH: ${{{{ {on_default} }}}}\n", self.text)
-        self.assertIn(
-            "    if: ${{ !cancelled() && github.event_name != 'schedule' && "
-            "(needs.route.result == 'success' || needs.route.result == 'skipped') }}",
-            self.text,
-        )
-        self.assertIn("uses: $/actions/route", self.text)
+        self.assertEqual(re.findall(r"(?m)^  ([a-z]+):$", self.text.split("\njobs:\n", 1)[1]), ["build", "hosted"])
+        self.assertIn("  build:\n    if: github.event_name != 'schedule'\n", self.text)
+        self.assertEqual(self.text.count(f"      PUBLISH: ${{{{ {on_default} }}}}\n"), 2)
+
+    def test_trust_is_decided_before_anything_of_the_repository_runs(self):
+        trust, gate, name, paths, *rest = self.steps()
+        self.assertIn("- id: trust\n        if: env.PUBLISH == 'true'\n        uses: $/actions/route\n", trust)
+        self.assertIn("- id: gate\n        if: env.PUBLISH == 'true'\n", gate)
+        self.assertIn("- id: name\n", name)
+        self.assertIn("- id: paths\n        if: steps.gate.outputs.elsewhere != 'true'\n", paths)
+        for step in rest[:-1]:
+            self.assertIn("steps.paths.outputs.build == 'true'", "\n".join(step.splitlines()[:3]), step)
+        self.assertIn("remove GHCR credentials", rest[-1])
+
+    def test_untrusted_push_is_built_by_the_same_steps_on_ubuntu_latest(self):
+        hosted = self.text.split("\n  hosted:\n", 1)[1]
+        self.assertIn("    needs: build\n    if: needs.build.outputs.elsewhere == 'true'\n", hosted)
+        self.assertIn("    runs-on: ubuntu-latest\n", hosted)
+        self.assertTrue(hosted.endswith("    steps: *steps\n"), hosted)
+        self.assertIn("      elsewhere: ${{ steps.gate.outputs.elsewhere }}\n", self.text)
 
     def test_publishing_steps_only_on_publish(self):
         lines = self.text.splitlines()
@@ -684,14 +674,6 @@ class WorkflowShapeTest(unittest.TestCase):
             self.assertIn("steps.paths.outputs.build == 'true' && env.PUBLISH == 'true'", window, marker)
         self.assertIn("push: ${{ env.PUBLISH == 'true' }}", self.text)
         self.assertIn("digest: ${{ steps.artifact.outputs.digest }}", self.text)
-
-    def test_skipped_build_runs_no_build_step(self):
-        lines = self.text.splitlines()
-        start = next(n for n, line in enumerate(lines) if line.strip() == "- id: paths")
-        for n, line in enumerate(lines[start + 1 :], start + 1):
-            if line.startswith("      - ") and "id: rerun" not in line and "remove GHCR credentials" not in line:
-                step = "\n".join(lines[n : n + 3])
-                self.assertIn("steps.paths.outputs.build == 'true'", step, step)
 
     def test_actions_pinned_by_sha(self):
         for path in sorted(WORKFLOW.parent.glob("*.yml")):
