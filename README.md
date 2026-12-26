@@ -121,4 +121,4 @@ git clone https://github.com/klima-kar/platform-ci ~/platform-ci
 
 ## Własne CI i zmiany
 
-`bin/verify` to całe CI tego repo ([`platform.yml`](.github/workflows/platform.yml)): `ruff`, `shellcheck`, `actionlint`, `zizmor` i testy na syntetycznych repo, bez sieci. Na PR dochodzą strażnicy z gałęzi bazowej (PR nie ocenia sam siebie) i z bieżącego commita. Zmiany przez PR z zielonym CI; zmiana wejść, wyjść lub uprawnień wymaga poprawki wywołujących w tym samym cyklu.
+`bin/verify` sprawdza lokalnie to samo, co [`platform.yml`](.github/workflows/platform.yml) w CI: `ruff`, `shellcheck`, `actionlint`, `zizmor`, testy na syntetycznych repo (bez sieci) i strażnicy. Tylko w CI: audyty `zizmor`, które pytają API GitHuba, i strażnicy z gałęzi bazowej (PR nie ocenia sam siebie). Zmiany przez PR z zielonym CI; zmiana wejść, wyjść lub uprawnień wymaga poprawki wywołujących w tym samym cyklu.
