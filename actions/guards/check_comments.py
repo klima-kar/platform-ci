@@ -36,6 +36,7 @@ never adds; only under PATH when given), --move OLD NEW (carries a renamed file'
 Standalone on purpose (Python 3.9+ stdlib, git), like agents_check.py; actions/guards/guards runs it. Read only (apart from the baseline helpers); runs nothing from the repository.
 Exit: 0 = ok, observe mode or skipped, 1 = findings in enforce mode, 2 = usage error or failed self-test.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -57,15 +58,45 @@ DEFAULT_EXCLUDE = ["migrations/", "node_modules/", "dist/", "build/", ".venv/", 
 MAX_FILE_BYTES = 2_000_000
 ANNOTATION_LIMIT = 50
 
-COMMON_DIRECTIVES = [r"SPDX-License-Identifier", r"Copyright\b", r"@license\b", r"-\*-", r"i18n-pl(?:-begin|-end)?\b",
-                     r"ci-inputs:", r"gitleaks:allow\b"]
-JS_DIRECTIVES = [r"eslint-", r"eslint\s", r"prettier-ignore", r"biome-ignore", r"@ts-", r"@jsx", r"istanbul ignore",
-                 r"c8 ignore", r"v8 ignore", r"@vitest-environment", r"@jest-environment", r"webpackChunkName",
-                 r"webpackIgnore", r"@vite-ignore", r"!"]
+COMMON_DIRECTIVES = [
+    r"SPDX-License-Identifier",
+    r"Copyright\b",
+    r"@license\b",
+    r"-\*-",
+    r"i18n-pl(?:-begin|-end)?\b",
+    r"ci-inputs:",
+    r"gitleaks:allow\b",
+]
+JS_DIRECTIVES = [
+    r"eslint-",
+    r"eslint\s",
+    r"prettier-ignore",
+    r"biome-ignore",
+    r"@ts-",
+    r"@jsx",
+    r"istanbul ignore",
+    r"c8 ignore",
+    r"v8 ignore",
+    r"@vitest-environment",
+    r"@jest-environment",
+    r"webpackChunkName",
+    r"webpackIgnore",
+    r"@vite-ignore",
+    r"!",
+]
 TEMPLATE_DIRECTIVES = [r"djlint:", r"\[if\s", r"<!\[endif\]", r"prettier-ignore"]
 LANG_DIRECTIVES = {
-    "python": [r"noqa\b", r"type:\s*ignore", r"pragma:", r"fmt:\s*(?:on|off|skip)\b", r"isort:", r"ruff:", r"pylint:",
-               r"pyright:", r"mypy:"],
+    "python": [
+        r"noqa\b",
+        r"type:\s*ignore",
+        r"pragma:",
+        r"fmt:\s*(?:on|off|skip)\b",
+        r"isort:",
+        r"ruff:",
+        r"pylint:",
+        r"pyright:",
+        r"mypy:",
+    ],
     "js": JS_DIRECTIVES,
     "template": TEMPLATE_DIRECTIVES,
     "astro": JS_DIRECTIVES + TEMPLATE_DIRECTIVES,
@@ -86,8 +117,11 @@ GHA_PIN_LINE = re.compile(r"@[0-9a-f]{40}\b")
 
 TEMPLATE_COMMENT_PATTERN = r"\{#(.*?)#\}|\{%\s*comment(?:\s+\"[^\"]*\")?\s*%\}(.*?)\{%\s*endcomment\s*%\}"
 TEMPLATE_COMMENT = re.compile(TEMPLATE_COMMENT_PATTERN, re.S)
-HTML_BLOCK = re.compile(TEMPLATE_COMMENT_PATTERN + r"|<!--(.*?)-->|<script\b(?P<tag>[^>]*)>(?P<script>.*?)</script\s*>"
-                        r"|<style\b[^>]*>(?P<style>.*?)</style\s*>", re.S | re.I)
+HTML_BLOCK = re.compile(
+    TEMPLATE_COMMENT_PATTERN + r"|<!--(.*?)-->|<script\b(?P<tag>[^>]*)>(?P<script>.*?)</script\s*>"
+    r"|<style\b[^>]*>(?P<style>.*?)</style\s*>",
+    re.S | re.I,
+)
 STYLE_LANG = re.compile(r"""(?:^|\s)lang\s*=\s*["']?(scss|sass|less)\b""", re.I)
 QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 CSS_URL = re.compile(r"(?<![\w-])url\(\s*(?=[^\s'\"])", re.I)
@@ -96,23 +130,61 @@ TEMPLATE_TAG = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}", re.S)
 ASTRO_RAW_ATTRIBUTE = re.compile(r"\sis:raw\b")
 JS_SCRIPT_TYPE = re.compile(r"(?:text|application)/(?:java|ecma)script|module", re.I)
 MARKUP_TAG = re.compile(r"<(/?)([A-Za-z][\w.:-]*)?")
-VOID_ELEMENTS = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+VOID_ELEMENTS = frozenset(
+    ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
+)
 RAW_TEXT_ELEMENTS = ("script", "style")
 ASTRO_FRONTMATTER = re.compile(r"\A---[ \t]*\n(.*?\n)?---[ \t]*(?:\n|\Z)", re.S)
 SUFFIX_LANGUAGE = {
     **dict.fromkeys((".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx"), "js"),
-    ".py": "python", ".pyi": "python", ".html": "template", ".astro": "astro", ".sh": "sh", ".bash": "sh",
-    ".yml": "yaml", ".yaml": "yaml", ".css": "css", ".scss": "scss", ".sass": "scss", ".less": "scss", ".php": "php",
-    ".pl": "perl", ".pm": "perl",
+    ".py": "python",
+    ".pyi": "python",
+    ".html": "template",
+    ".astro": "astro",
+    ".sh": "sh",
+    ".bash": "sh",
+    ".yml": "yaml",
+    ".yaml": "yaml",
+    ".css": "css",
+    ".scss": "scss",
+    ".sass": "scss",
+    ".less": "scss",
+    ".php": "php",
+    ".pl": "perl",
+    ".pm": "perl",
 }
-NOT_DOCKERFILE_SUFFIXES = {".md", ".txt", ".rst", ".adoc", ".json", ".toml", ".ini", ".cfg", ".lock", ".orig",
-                           *SUFFIX_LANGUAGE}
+NOT_DOCKERFILE_SUFFIXES = {
+    ".md",
+    ".txt",
+    ".rst",
+    ".adoc",
+    ".json",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".lock",
+    ".orig",
+    *SUFFIX_LANGUAGE,
+}
 DOCKERFILE_NAME = re.compile(r"^(?:Dockerfile|Containerfile)(?:[.-].*)?$")
 SHELL_INTERPRETERS = re.compile(r"\b(?:ba|da|z|k)?sh\b")
 PERL_INTERPRETER = re.compile(r"\bperl\b")
 JS_INTERPRETERS = re.compile(r"\b(?:node|deno|bun|tsx|ts-node)\b")
-REGEX_KEYWORDS = {"return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "await", "yield", "else",
-                  "do"}
+REGEX_KEYWORDS = {
+    "return",
+    "case",
+    "throw",
+    "in",
+    "of",
+    "typeof",
+    "void",
+    "delete",
+    "new",
+    "await",
+    "yield",
+    "else",
+    "do",
+}
 HEREDOC = re.compile(r"""^(-?)\s*(?:'([^']+)'|"([^"]+)"|\\([A-Za-z0-9_.-]+)|([A-Za-z0-9_.-]+))""")
 YAML_BLOCK_SCALAR = re.compile(r"(?:^|\s|:\s*|-\s*)[|>](?:\d+[+-]?|[+-]?\d*)$")
 YAML_SEQUENCE_KEY = re.compile(r"^([ ]*-\s+)[^:\s][^:]*:")
@@ -140,8 +212,10 @@ class Policy:
         self.jsdoc_export_dirs = tuple(str(p) for p in data.get("jsdoc_export_dirs", []))
         self.baseline_file = str(data.get("baseline_file", DEFAULT_BASELINE))
         extra = [str(p) for p in data.get("extra_directives", [])]
-        self.directives = {kind: re.compile("^(?:" + "|".join([*COMMON_DIRECTIVES, *own, *extra]) + ")")
-                           for kind, own in LANG_DIRECTIVES.items()}
+        self.directives = {
+            kind: re.compile("^(?:" + "|".join([*COMMON_DIRECTIVES, *own, *extra]) + ")")
+            for kind, own in LANG_DIRECTIVES.items()
+        }
         self._include = [path_matcher(p) for p in self.include]
         self._exclude = [path_matcher(p) for p in self.exclude]
 
@@ -209,8 +283,9 @@ def _can_start_regex(kind: str, value: str) -> bool:
     return False
 
 
-def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, markup: bool = False,
-                lang: str | None = None) -> list[Comment]:
+def js_comments(
+    text: str, jsdoc_exports: bool = False, line_offset: int = 0, markup: bool = False, lang: str | None = None
+) -> list[Comment]:
     """`markup`: text is an Astro template - markup with `{expression}` holes whose JSX elements nest again."""
     comments: list[Comment] = []
     n = len(text)
@@ -227,11 +302,11 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
         while i < n:
             ch = text[i]
             if ch == "\\":
-                if text[i + 1: i + 2] == "\n":
+                if text[i + 1 : i + 2] == "\n":
                     state["line"] += 1
                 i += 2
                 continue
-            if ch == "$" and text[i + 1: i + 2] == "{":
+            if ch == "$" and text[i + 1 : i + 2] == "{":
                 return open_expression(i + 2, None)
             if ch == "`":
                 state["kind"], state["value"] = "value", "`"
@@ -268,7 +343,7 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
                     i += 2 if self_closing else 1
                     element["tag"] = False
                     name, opening = element["name"], not element["closing"] and not self_closing
-                    literal = opening and bool(ASTRO_RAW_ATTRIBUTE.search(QUOTED.sub("", text[element["start"]:i])))
+                    literal = opening and bool(ASTRO_RAW_ATTRIBUTE.search(QUOTED.sub("", text[element["start"] : i])))
                     if opening and (literal or name in RAW_TEXT_ELEMENTS):
                         i = raw_element(element["start"], i, name, literal)
                     elif element["closing"]:
@@ -284,15 +359,24 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
                 return open_expression(i + 1, element), False
             if text.startswith("<!--", i):
                 close = text.find("-->", i + 4)
-                comments.append(Comment(state["line"], text[i + 4: n if close < 0 else close].strip(), False,
-                                        not state["code"], block=True, lang=lang))
+                comments.append(
+                    Comment(
+                        state["line"],
+                        text[i + 4 : n if close < 0 else close].strip(),
+                        False,
+                        not state["code"],
+                        block=True,
+                        lang=lang,
+                    )
+                )
                 i = skip_to(i, n if close < 0 else close + 3)
                 continue
             tag = MARKUP_TAG.match(text, i) if ch == "<" else None
             if tag and (tag.group(2) or text.startswith(">", tag.end())):
                 name = tag.group(2) or ""
-                element.update(tag=True, closing=bool(tag.group(1)), void=name.lower() in VOID_ELEMENTS, name=name,
-                               start=i)
+                element.update(
+                    tag=True, closing=bool(tag.group(1)), void=name.lower() in VOID_ELEMENTS, name=name, start=i
+                )
                 state["code"] = True
                 i = tag.end()
                 continue
@@ -315,8 +399,9 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
             comments.extend(js_comments(text[i:end], jsdoc_exports, state["line"] - 1, lang=lang))
         elif not literal and name == "style":
             flavor = style_flavor(text[tag_start:i])
-            comments.extend(css_comments(text[i:end], state["line"] - 1, lang="css" if flavor == "css" else "scss",
-                                         flavor=flavor))
+            comments.extend(
+                css_comments(text[i:end], state["line"] - 1, lang="css" if flavor == "css" else "scss", flavor=flavor)
+            )
         return skip_to(i, close.end() if close else n)
 
     def resume_markup(i: int, element: dict) -> int:
@@ -331,7 +416,7 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
     i = resume_markup(0, new_element(True)) if markup else 0
     while i < n:
         ch = text[i]
-        nxt = text[i + 1: i + 2]
+        nxt = text[i + 1 : i + 2]
         if ch == "\n":
             state["line"] += 1
             state["code"] = False
@@ -349,15 +434,22 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
             end = n if end < 0 else end
             standalone = not state["code"]
             line = state["line"]
-            comments.append(Comment(line, text[i + 2: end].strip(), standalone and previous_standalone == line - 1,
-                                    standalone, lang=lang))
+            comments.append(
+                Comment(
+                    line,
+                    text[i + 2 : end].strip(),
+                    standalone and previous_standalone == line - 1,
+                    standalone,
+                    lang=lang,
+                )
+            )
             previous_standalone = line if standalone else -1
             i = end
             continue
         if ch == "/" and nxt == "*":
             close = text.find("*/", i + 2)
             end = n if close < 0 else close + 2
-            body = block_body(text[i + 2: n if close < 0 else close])
+            body = block_body(text[i + 2 : n if close < 0 else close])
             if jsdoc_exports and text.startswith("/**", i) and text[end:].lstrip().startswith("export "):
                 body = "WHY: (exported JSDoc)"
             comments.append(Comment(state["line"], body, False, not state["code"], block=True, lang=lang))
@@ -370,7 +462,7 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
             i += 1
             while i < n and text[i] != ch and text[i] != "\n":
                 if text[i] == "\\":
-                    if text[i + 1: i + 2] == "\n":
+                    if text[i + 1 : i + 2] == "\n":
                         state["line"] += 1
                     i += 2
                 else:
@@ -386,8 +478,7 @@ def js_comments(text: str, jsdoc_exports: bool = False, line_offset: int = 0, ma
             owner = contexts.pop()[1]
             i = template_tail(i + 1) if owner is None else resume_markup(i + 1, owner)
             continue
-        if (markup and ch == "<" and (nxt.isalpha() or nxt == ">")
-                and _can_start_regex(state["kind"], state["value"])):
+        if markup and ch == "<" and (nxt.isalpha() or nxt == ">") and _can_start_regex(state["kind"], state["value"]):
             i = resume_markup(i, new_element(False))
             continue
         if ch == "/" and _can_start_regex(state["kind"], state["value"]):
@@ -531,7 +622,7 @@ def shell_comments(text: str) -> list[Comment]:
                 i += 3
                 continue
             if not arithmetic and raw.startswith("<<", i):
-                match = HEREDOC.match(raw[i + 2:])
+                match = HEREDOC.match(raw[i + 2 :])
                 if match:
                     heredocs.append((next(g for g in match.groups()[1:] if g), match.group(1) == "-"))
                     i += 2 + len(match.group(0))
@@ -543,7 +634,7 @@ def shell_comments(text: str) -> list[Comment]:
         top = quotes[-1] if quotes else None
         active_quote = top if top in ("'", '"') else None
         if comment_start >= 0:
-            comments.append(Comment(number, raw[comment_start + 1:].strip(), False, False, raw))
+            comments.append(Comment(number, raw[comment_start + 1 :].strip(), False, False, raw))
     return comments
 
 
@@ -672,7 +763,7 @@ def yaml_comments(text: str) -> list[Comment]:
             ch = raw[i]
             if quote == "'":
                 if ch == "'":
-                    if raw[i + 1: i + 2] == "'":
+                    if raw[i + 1 : i + 2] == "'":
                         i += 2
                         continue
                     quote = None
@@ -696,7 +787,7 @@ def yaml_comments(text: str) -> list[Comment]:
             block_indent = len(sequence_key.group(1)) if sequence_key else indent
             blocks.append((number, []))
         if comment_start >= 0:
-            comments.append(Comment(number, raw[comment_start + 1:].strip(), False, False, raw))
+            comments.append(Comment(number, raw[comment_start + 1 :].strip(), False, False, raw))
     for header, block in blocks:
         lang = tree.embedded_language(header - 1)
         if lang and block:
@@ -711,7 +802,7 @@ def php_comments(text: str) -> list[Comment]:
     i = 0
     while i < n:
         ch = text[i]
-        nxt = text[i + 1: i + 2]
+        nxt = text[i + 1 : i + 2]
         if ch == "\n":
             line, code = line + 1, False
             i += 1
@@ -723,16 +814,23 @@ def php_comments(text: str) -> list[Comment]:
             end = text.find("\n", i)
             end = n if end < 0 else end
             standalone = not code
-            comments.append(Comment(line, text[i + (1 if ch == "#" else 2): end].strip(),
-                                    standalone and previous_standalone == line - 1, standalone))
+            comments.append(
+                Comment(
+                    line,
+                    text[i + (1 if ch == "#" else 2) : end].strip(),
+                    standalone and previous_standalone == line - 1,
+                    standalone,
+                )
+            )
             previous_standalone = line if standalone else -1
             i = end
             continue
         if ch == "/" and nxt == "*":
             close = text.find("*/", i + 2)
             end = n if close < 0 else close + 2
-            comments.append(Comment(line, block_body(text[i + 2: n if close < 0 else close]), False, not code,
-                                    block=True))
+            comments.append(
+                Comment(line, block_body(text[i + 2 : n if close < 0 else close]), False, not code, block=True)
+            )
             previous_standalone = -1
             newlines = text.count("\n", i, end)
             if newlines:
@@ -745,7 +843,7 @@ def php_comments(text: str) -> list[Comment]:
             i += 1
             while i < n and text[i] != ch:
                 if text[i] == "\\":
-                    line += text[i + 1: i + 2] == "\n"
+                    line += text[i + 1 : i + 2] == "\n"
                     i += 2
                     continue
                 line += text[i] == "\n"
@@ -795,7 +893,7 @@ def css_comments(text: str, line_offset: int = 0, lang: str | None = None, flavo
             close = text.find(")", url.end())
             i = advance(i, n if close < 0 else close + 1)
             continue
-        nxt = text[i + 1: i + 2]
+        nxt = text[i + 1 : i + 2]
         if ch != "/" or not (nxt == "*" or (nxt == "/" and flavor != "css")):
             mark_code(i)
             i += 1
@@ -810,14 +908,20 @@ def css_comments(text: str, line_offset: int = 0, lang: str | None = None, flavo
         if nxt == "*":
             close = text.find("*/", i + 2, limit)
             body_end, end = (close, close + 2) if close >= 0 else (limit, limit)
-            comments.append(Comment(line, block_body(text[i + 2: body_end]), False, standalone, block=True,
-                                    lang=lang))
+            comments.append(Comment(line, block_body(text[i + 2 : body_end]), False, standalone, block=True, lang=lang))
             previous_standalone = -1
         else:
             newline = text.find("\n", i)
             end = limit if flavor == "sass" else (n if newline < 0 else newline)
-            comments.append(Comment(line, " ".join(text[i + 2: end].split()),
-                                    standalone and previous_standalone == line - 1, standalone, lang=lang))
+            comments.append(
+                Comment(
+                    line,
+                    " ".join(text[i + 2 : end].split()),
+                    standalone and previous_standalone == line - 1,
+                    standalone,
+                    lang=lang,
+                )
+            )
         i = advance(i, end)
         if nxt == "/":
             previous_standalone = pos["line"] if standalone else -1
@@ -835,8 +939,10 @@ def is_js_script(tag: str) -> bool:
 
 
 def regex_comments(pattern: re.Pattern[str], text: str) -> list[Comment]:
-    return [Comment(text.count("\n", 0, m.start()) + 1, next(g for g in m.groups() if g is not None).strip(),
-                    block=True) for m in pattern.finditer(text)]
+    return [
+        Comment(text.count("\n", 0, m.start()) + 1, next(g for g in m.groups() if g is not None).strip(), block=True)
+        for m in pattern.finditer(text)
+    ]
 
 
 def template_comments(text: str) -> list[Comment]:
@@ -852,8 +958,12 @@ def template_comments(text: str) -> list[Comment]:
                 code = TEMPLATE_TAG.sub(lambda t: re.sub(r"[^\n]", " ", t.group(0)), m.group("script"))
                 comments += js_comments(code, line_offset=body_line, lang="js")
         elif m.group("style") is not None:
-            comments += css_comments(m.group("style"), line_offset=text.count("\n", 0, m.start("style")), lang="css",
-                                     flavor=style_flavor(m.group(0)))
+            comments += css_comments(
+                m.group("style"),
+                line_offset=text.count("\n", 0, m.start("style")),
+                lang="css",
+                flavor=style_flavor(m.group(0)),
+            )
         else:
             comments.append(Comment(line, next(g for g in m.groups() if g is not None).strip(), block=True))
     return sorted(comments, key=lambda c: c.line)
@@ -949,16 +1059,21 @@ def disallowed_comments(path: str, text: str, policy: Policy | None = None) -> l
             continue
         if lang in ("js", "astro") and comment.block and JS_BLOCK_GLOBAL.match(body):
             continue
-        if (lang == "yaml" and not comment.standalone and GHA_PIN_VERSION.match(body)
-                and GHA_PIN_LINE.search(comment.raw)):
+        if (
+            lang == "yaml"
+            and not comment.standalone
+            and GHA_PIN_VERSION.match(body)
+            and GHA_PIN_LINE.search(comment.raw)
+        ):
             continue
         found.append((comment.line, body or "(empty comment)"))
     return found
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
-    result = subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *args],
-                            capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.quotePath=false", *args], capture_output=True, text=True, check=False
+    )
     if check and result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {result.stderr.strip()}")
     return result.stdout
@@ -973,8 +1088,12 @@ def list_files(repo: Path, untracked: bool = True) -> list[str]:
 
 def changed_files(repo: Path, base: str) -> set[str]:
     """Files changed since the merge-base of BASE and HEAD, working tree and untracked files included."""
-    if subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{base}^{{commit}}"],
-                      capture_output=True, check=False).returncode != 0:
+    if (
+        subprocess.run(
+            ["git", "-C", str(repo), "cat-file", "-e", f"{base}^{{commit}}"], capture_output=True, check=False
+        ).returncode
+        != 0
+    ):
         raise RuntimeError(f"base {base!r} is not a commit here - check out with fetch-depth: 0")
     merge_base = git(repo, "merge-base", base, "HEAD").strip()
     out = git(repo, "diff", "--name-only", "--no-renames", "-z", merge_base)
@@ -1024,7 +1143,7 @@ def load_baseline(repo: Path, policy: Policy) -> dict[str, Counter]:
     except ValueError as exc:
         raise RuntimeError(f"{policy.baseline_file}: {exc}") from exc
     if not isinstance(data, dict) or not all(isinstance(v, list) for v in data.values()):
-        raise RuntimeError(f"{policy.baseline_file}: expected {{\"path\": [\"comment\", ...]}}")
+        raise RuntimeError(f'{policy.baseline_file}: expected {{"path": ["comment", ...]}}')
     return {p: Counter(str(t) for t in texts) for p, texts in data.items()}
 
 
@@ -1078,8 +1197,10 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
         return 0
     if mode == "auto":
         if not has_baseline and not (repo / POLICY_FILE).is_file():
-            text = (f"comments: skipped - no {DEFAULT_BASELINE} or {POLICY_FILE}; opt in with "
-                    "`check_comments.py --init` (or comments-mode: observe)")
+            text = (
+                f"comments: skipped - no {DEFAULT_BASELINE} or {POLICY_FILE}; opt in with "
+                "`check_comments.py --init` (or comments-mode: observe)"
+            )
             print(f"::notice title=comments::{escape(text)}" if github else text, file=out)
             return 0
         mode = "observe"
@@ -1119,8 +1240,10 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
         else:
             print(f"{level}: {rel}:{line}: {message}", file=out)
     for n, (rel, count) in enumerate(sorted(other.items())):
-        message = (f"{count} comment(s) outside {policy.baseline_file} (not touched by this change - fix when you "
-                   "edit it, or run --init/--prune)")
+        message = (
+            f"{count} comment(s) outside {policy.baseline_file} (not touched by this change - fix when you "
+            "edit it, or run --init/--prune)"
+        )
         if github and n >= ANNOTATION_LIMIT:
             continue
         if github:
@@ -1142,8 +1265,10 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
             if not touched and not other:
                 fh.write("Bez uwag.\n\n")  # i18n-pl
             else:
-                fh.write(f"Tryb `{mode}`. Dozwolone: dyrektywy narzędzi, licencje, `TODO(#issue)`, "  # i18n-pl
-                         "`WHY: <powód>`. Stare komentarze: `.comment-baseline.json`.\n\n")  # i18n-pl
+                fh.write(
+                    f"Tryb `{mode}`. Dozwolone: dyrektywy narzędzi, licencje, `TODO(#issue)`, "  # i18n-pl
+                    "`WHY: <powód>`. Stare komentarze: `.comment-baseline.json`.\n\n"
+                )  # i18n-pl
                 if touched:
                     fh.write("| | Plik | Komentarz |\n|---|---|---|\n")
                     icon = ":x:" if mode == "enforce" else ":warning:"
@@ -1154,46 +1279,85 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
                         fh.write(f"\n… i {len(touched) - 200} więcej.\n")  # i18n-pl
                     fh.write("\n")
                 if other:
-                    fh.write(f":information_source: {sum(other.values())} komentarz(y) w {len(other)} "  # i18n-pl
-                             "niezmienionych plikach (kto dotyka, ten naprawia).\n\n")  # i18n-pl
+                    fh.write(
+                        f":information_source: {sum(other.values())} komentarz(y) w {len(other)} "  # i18n-pl
+                        "niezmienionych plikach (kto dotyka, ten naprawia).\n\n"
+                    )  # i18n-pl
     return 1 if touched and mode == "enforce" else 0
 
 
 def self_test() -> int:
     """Sensitivity test: each case must give the expected exit code and output fragment."""
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
-           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
     baseline = json.dumps({"app/old.py": ["legacy note"]})
     pin = "actions/checkout@" + "a" * 40
     cases = [
         ("narration comment", {"app/a.py": "# save the invoice\nx = 1\n"}, 1, "app/a.py:1"),
-        ("WHY with continuation", {"app/a.py": "# WHY: KSeF rejects 7E+1.\n# It wants fixed-point.\nx = 1\n"}, 0,
-         "comments: ok"),
+        (
+            "WHY with continuation",
+            {"app/a.py": "# WHY: KSeF rejects 7E+1.\n# It wants fixed-point.\nx = 1\n"},
+            0,
+            "comments: ok",
+        ),
         ("bare WHY", {"app/a.py": "# WHY:\nx = 1\n"}, 1, "new comment: WHY:"),
         ("empty comment", {"app/a.py": "#\nx = 1\n"}, 1, "(empty comment)"),
         ("TODO with issue", {"app/a.py": "x = 1  # TODO(#1) map rates\n"}, 0, "comments: ok"),
         ("TODO without issue", {"app/a.py": "x = 1  # TODO map rates\n"}, 1, "TODO map rates"),
         ("noqa directive", {"app/a.py": "import os  # noqa: F401\n"}, 0, "comments: ok"),
         ("directive of another language", {"app/a.py": "# shellcheck disable=SC2086\n"}, 1, "app/a.py:1"),
-        ("baseline entry", {"app/old.py": "# legacy note\nx = 1\n", ".comment-baseline.json": baseline}, 0,
-         "comments: ok"),
-        ("beyond the baseline", {"app/old.py": "# legacy note\n# legacy note\nx = 1\n",
-                                 ".comment-baseline.json": baseline}, 1, "app/old.py:2"),
+        (
+            "baseline entry",
+            {"app/old.py": "# legacy note\nx = 1\n", ".comment-baseline.json": baseline},
+            0,
+            "comments: ok",
+        ),
+        (
+            "beyond the baseline",
+            {"app/old.py": "# legacy note\n# legacy note\nx = 1\n", ".comment-baseline.json": baseline},
+            1,
+            "app/old.py:2",
+        ),
         ("js line comment", {"web/a.ts": "// loop over rows\nfor (const r of rows) {}\n"}, 1, "loop over rows"),
         ("js regex literal", {"web/a.js": "const re = /^https?:\\/\\/[^/]+\\//;\n"}, 0, "comments: ok"),
         ("shell script", {"bin/run": "#!/bin/sh\n# install packages\nnpm ci\n"}, 1, "bin/run:2"),
         ("shell inline", {"a.sh": "x=1 # set x\n"}, 1, "a.sh:1"),
-        ("shell strings and heredoc", {"a.sh": "echo \"${#a[@]}\" $# '# q'\ncat <<EOF\n# data\nEOF\n"}, 0,
-         "comments: ok"),
+        (
+            "shell strings and heredoc",
+            {"a.sh": "echo \"${#a[@]}\" $# '# q'\ncat <<EOF\n# data\nEOF\n"},
+            0,
+            "comments: ok",
+        ),
         ("yaml prose", {"ci.yml": "on: push # trigger\n"}, 1, "ci.yml:1"),
-        ("yaml pin and block scalar",
-         {"ci.yml": f"steps:\n  - uses: {pin} # v4.2.2\n  - run: |\n      echo '# x'\n"}, 0, "comments: ok"),
+        (
+            "yaml pin and block scalar",
+            {"ci.yml": f"steps:\n  - uses: {pin} # v4.2.2\n  - run: |\n      echo '# x'\n"},
+            0,
+            "comments: ok",
+        ),
         ("yaml run block", {"ci.yml": "steps:\n  - run: |\n      # install deps\n      npm ci\n"}, 1, "ci.yml:3"),
-        ("github-script block", {"ci.yml": "steps:\n  - uses: actions/github-script@v7\n    with:\n      script: |\n"
-                                           "        // list issues\n"}, 1, "ci.yml:5"),
-        ("shell case in command substitution", {"a.sh": 'x="$(case $y in a) printf "%s #x" a;; esac)"\n'}, 0,
-         "comments: ok"),
+        (
+            "github-script block",
+            {
+                "ci.yml": "steps:\n  - uses: actions/github-script@v7\n    with:\n      script: |\n"
+                "        // list issues\n"
+            },
+            1,
+            "ci.yml:5",
+        ),
+        (
+            "shell case in command substitution",
+            {"a.sh": 'x="$(case $y in a) printf "%s #x" a;; esac)"\n'},
+            0,
+            "comments: ok",
+        ),
         ("dockerfile", {"Dockerfile": "# syntax=docker/dockerfile:1\n# base image\nFROM x\n"}, 1, "Dockerfile:2"),
         ("Dockerfile.md is docs", {"Dockerfile.md": "# Heading\n"}, 0, "comments: ok"),
         ("css", {"a.css": "a { color: red; } /* brand red */\n"}, 1, "brand red"),
@@ -1202,8 +1366,12 @@ def self_test() -> int:
         ("html comment", {"t/a.html": "{# show the total #}\n"}, 1, "show the total"),
         ("scss line comment", {"a.scss": "a { background: url(http://x/y.png); } // brand bg\n"}, 1, "brand bg"),
         ("html script", {"t/a.html": "<script>\n// load the chart\n</script>\n"}, 1, "t/a.html:2"),
-        ("astro expression",
-         {"a.astro": "<ul>{items.map((i) => (\n  // one row\n  <li>http://x {i}</li>\n))}</ul>\n"}, 1, "a.astro:2"),
+        (
+            "astro expression",
+            {"a.astro": "<ul>{items.map((i) => (\n  // one row\n  <li>http://x {i}</li>\n))}</ul>\n"},
+            1,
+            "a.astro:2",
+        ),
         ("htaccess", {"public/.htaccess": "# redirect old pages\nRewriteEngine On\n"}, 1, "public/.htaccess:1"),
     ]
     failures = 0
@@ -1211,8 +1379,9 @@ def self_test() -> int:
         for n, (name, files, expected, fragment) in enumerate(cases):
             repo = Path(tmp) / str(n)
             repo.mkdir()
-            subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], env=env, check=True,
-                           capture_output=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "init", "-q", "-b", "main"], env=env, check=True, capture_output=True
+            )
             for rel, text in files.items():
                 (repo / rel).parent.mkdir(parents=True, exist_ok=True)
                 (repo / rel).write_text(text, encoding="utf-8")
