@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_agents_check import ENV
+from support import ENV, pull_request
 from test_build_workflow import outputs, step_script
 
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "test.yml"
@@ -32,24 +32,10 @@ class ScopeTest(unittest.TestCase):
         """A PR merge commit like GitHub's checkout: HEAD^1 = base (moved on after the PR branched), HEAD^2 = PR."""
         repo = self.tmp / "repo"
         repo.mkdir()
-        git(repo, "init", "-q", "-b", "main")
-        for rel in ("README.md", "src/app.py", "docs/old.md"):
-            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-            (repo / rel).write_text("a\n", encoding="utf-8")
-        git(repo, "add", "-A")
-        git(repo, "commit", "-qm", "base")
-        git(repo, "checkout", "-qb", "pr")
-        for rel in changed:
-            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-            with open(repo / rel, "a", encoding="utf-8") as fh:
-                fh.write("change\n")
-        git(repo, "add", "-A")
-        git(repo, "commit", "-q", "--allow-empty", "-m", "pr")
-        git(repo, "checkout", "-q", "main")
-        (repo / "src" / "moved.py").write_text("b\n", encoding="utf-8")
-        git(repo, "add", "-A")
-        git(repo, "commit", "-qm", "main moved")
-        git(repo, "merge", "-q", "--no-ff", "-m", "merge", "pr")
+        base = dict.fromkeys(("README.md", "src/app.py", "docs/old.md"), "a\n")
+        change = {rel: base.get(rel, "") + "change\n" for rel in changed}
+        pull_request(repo, base, change, {"src/moved.py": "b\n"})
+        git(repo, "checkout", "-q", "--detach", "refs/pull/1/merge")
         return repo
 
     def scope(

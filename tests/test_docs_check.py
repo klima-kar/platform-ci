@@ -15,6 +15,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from support import run_main
+
 SCRIPT = Path(__file__).resolve().parent.parent / "actions" / "guards" / "docs_check.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import docs_check  # noqa: E402
@@ -142,14 +144,7 @@ class Repo:
         return json.loads((self.root / ".docs-baseline.json").read_text(encoding="utf-8"))
 
     def check(self, *args: str, env: dict | None = None) -> tuple[int, str]:
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), str(self.root), *args],
-            env=env or ENV,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return result.returncode, result.stdout + result.stderr
+        return run_main(docs_check, str(self.root), *args, env=env or ENV)
 
 
 class CheckTest(unittest.TestCase):

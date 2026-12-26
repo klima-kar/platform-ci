@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_agents_check import ENV
+from support import ENV, pull_request
 from test_build_workflow import step_script
 
 GUARDS_DIR = Path(__file__).resolve().parent.parent / "actions" / "guards"
@@ -24,6 +24,15 @@ ACTION = GUARDS_DIR / "action.yml"
 BIG = "x" * 10_001
 BIG_MD = "x" * 15_001
 CHECKERS = ("agents", "gate files", "comments", "docs budget")
+
+
+def without_self_tests(tmp: Path) -> str:
+    """A PYTHON for guards that passes the self-tests unrun: they are a third of the time of all the tests. Three runs
+    keep the real ones: all checkers at the same time, from a git hook, and with Python 3.9 in test_rules.py."""
+    fake = tmp / "python-without-self-tests"
+    fake.write_text('#!/bin/sh\n[ "$2" = --self-test ] || exec python3 "$@"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    return str(fake)
 
 
 def git(repo: Path, *args: str) -> str:
@@ -54,31 +63,10 @@ class Origin:
 
     def __init__(self, tmp: Path, base: dict[str, str], change: dict[str, str]):
         self.path = tmp / "origin"
-        work = tmp / "work"
-        work.mkdir()
-        git(work, "init", "-q", "-b", "main")
-        write(work, {"README.md": "# r\n", **base})
-        git(work, "add", "-A")
-        git(work, "commit", "-qm", "base")
-        git(work, "checkout", "-qb", "pr")
-        write(work, change)
-        git(work, "add", "-A")
-        git(work, "commit", "-qm", "pr")
-        self.head = git(work, "rev-parse", "HEAD")
-        git(work, "checkout", "-q", "main")
-        write(work, {"other.txt": "moved\n"})
-        git(work, "add", "-A")
-        git(work, "commit", "-qm", "main moved")
-        self.base = git(work, "rev-parse", "HEAD")
-        git(work, "merge", "-q", "--no-ff", "-m", "merge", "pr")
-        git(work, "update-ref", "refs/pull/1/merge", "HEAD")
-        git(work, "reset", "-q", "--hard", "HEAD^1")
-        subprocess.run(
-            ["git", "clone", "-q", "--bare", str(work), str(self.path)], env=ENV, check=True, capture_output=True
-        )
-        git(self.path, "fetch", "-q", str(work), "refs/pull/1/merge:refs/pull/1/merge")
+        self.path.mkdir()
+        pull_request(self.path, {"README.md": "# r\n", **base}, change, {"other.txt": "moved\n"})
+        self.head, self.base = (git(self.path, "rev-parse", ref) for ref in ("pr", "main"))
         git(self.path, "config", "uploadpack.allowFilter", "true")
-        shutil.rmtree(work)
 
     def checkout(self, dest: Path, depth: int = 2, blobless: bool = False) -> Path:
         """Like actions/checkout on a pull_request: fetch the merge ref with a depth, check it out detached."""
@@ -108,21 +96,19 @@ class EntryPointTest(unittest.TestCase):
 
     def guards(self, repo: Path, *args: str, env: dict | None = None) -> tuple[int, str]:
         result = subprocess.run(
-            [str(GUARDS), str(repo), *args], env={**ENV, **(env or {})}, capture_output=True, text=True, check=False
+            [str(GUARDS), str(repo), *args],
+            env={**ENV, "PYTHON": without_self_tests(self.tmp), **(env or {})},
+            capture_output=True,
+            text=True,
+            check=False,
         )
         return result.returncode, result.stdout + result.stderr
 
     def repo(self, base: dict[str, str], change: dict[str, str]) -> Path:
         repo = self.tmp / "repo"
         repo.mkdir()
-        git(repo, "init", "-q", "-b", "main")
-        write(repo, {"README.md": "# r\n", **base})
-        git(repo, "add", "-A")
-        git(repo, "commit", "-qm", "base")
-        git(repo, "checkout", "-qb", "pr")
-        write(repo, change)
-        git(repo, "add", "-A")
-        git(repo, "commit", "-qm", "pr")
+        pull_request(repo, {"README.md": "# r\n", **base}, change, {})
+        git(repo, "checkout", "-q", "pr")
         return repo
 
     def test_clean_change_passes(self):
@@ -260,6 +246,7 @@ class ActionStepTest(unittest.TestCase):
     ) -> tuple[int, str]:
         env = {
             **ENV,
+            "PYTHON": without_self_tests(self.tmp),
             "GITHUB_ACTION_PATH": str(GUARDS_DIR),
             "EVENT": event,
             "PR_BASE": base,
@@ -456,19 +443,26 @@ class HookEnvironmentTest(unittest.TestCase):
             (self.victim / ".git" / "index").read_bytes(),
         )
 
-    def test_self_tests_leave_the_hook_repository_alone(self):
+    def self_test_leaves_the_hook_repository_alone(self, script: str) -> None:
         before = self.state()
-        for script in ("agents_check.py", "check_comments.py", "docs_check.py"):
-            with self.subTest(script=script):
-                result = subprocess.run(
-                    [sys.executable, str(GUARDS_DIR / script), "--self-test"],
-                    env=self.hook_env,
-                    cwd=self.tmp.name,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(self.state(), before)
+        result = subprocess.run(
+            [sys.executable, str(GUARDS_DIR / script), "--self-test"],
+            env=self.hook_env,
+            cwd=self.tmp.name,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.state(), before)
+
+    def test_agents_self_test_leaves_the_hook_repository_alone(self):
+        self.self_test_leaves_the_hook_repository_alone("agents_check.py")
+
+    def test_comments_self_test_leaves_the_hook_repository_alone(self):
+        self.self_test_leaves_the_hook_repository_alone("check_comments.py")
+
+    def test_docs_self_test_leaves_the_hook_repository_alone(self):
+        self.self_test_leaves_the_hook_repository_alone("docs_check.py")
 
     def test_entry_point_leaves_the_hook_repository_alone(self):
         before = self.state()

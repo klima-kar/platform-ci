@@ -361,7 +361,7 @@ def run(
     base: str | None,
     mode: str,
     github: bool,
-    out=sys.stdout,
+    out=None,
     list_files=list_files,
     changed_files=changed_files,
 ) -> int:

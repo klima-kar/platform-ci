@@ -1192,7 +1192,7 @@ def escape(value: str, prop: bool = False) -> str:
     return value.replace(":", "%3A").replace(",", "%2C") if prop else value
 
 
-def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout, list_files=list_files) -> int:
+def run(repo: Path, base: str | None, mode: str, github: bool, out=None, list_files=list_files) -> int:
     policy = load_policy(repo)
     has_baseline = (repo / policy.baseline_file).is_file()
     if mode == "off" or not policy.enabled:

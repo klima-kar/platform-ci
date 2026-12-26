@@ -14,17 +14,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from support import ENV, run_main
+
 CHECKER = Path(__file__).resolve().parent.parent / "actions" / "guards" / "agents_check.py"
-ENV = {
-    **os.environ,
-    "GIT_CONFIG_GLOBAL": os.devnull,
-    "GIT_CONFIG_NOSYSTEM": "1",
-    "GIT_AUTHOR_NAME": "t",
-    "GIT_AUTHOR_EMAIL": "t@example.invalid",
-    "GIT_COMMITTER_NAME": "t",
-    "GIT_COMMITTER_EMAIL": "t@example.invalid",
-}
-ENV.pop("GITHUB_STEP_SUMMARY", None)
+sys.path.insert(0, str(CHECKER.parent))
+import agents_check  # noqa: E402
 
 
 class Repo:
@@ -54,14 +48,7 @@ class Repo:
         return self
 
     def check(self, *args: str, env: dict | None = None) -> tuple[int, str]:
-        result = subprocess.run(
-            [sys.executable, str(CHECKER), str(self.root), *args],
-            env=env or ENV,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return result.returncode, result.stdout + result.stderr
+        return run_main(agents_check, str(self.root), *args, env=env)
 
 
 class LayoutTest(unittest.TestCase):
