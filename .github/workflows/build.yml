@@ -47,52 +47,20 @@ on:
         value: ${{ jobs.build.outputs.image }}
       digest:
         description: sha256:<hex> of the published image; empty when nothing was published
-        value: ${{ jobs.build.outputs.digest }}
+        value: ${{ jobs.build.outputs.digest || jobs.hosted.outputs.digest }}
       trusted:
         description: "'true' only for an owner push/run or a PR merge on the default branch (actions/route)"
-        value: ${{ jobs.route.outputs.trusted || 'false' }}
+        value: ${{ jobs.build.outputs.trusted || 'false' }}
       runs-on:
         description: the runner (JSON) the build ran on
-        value: ${{ jobs.build.outputs.runs-on }}
+        value: ${{ jobs.hosted.outputs.runs-on || jobs.build.outputs.runs-on }}
 permissions:
   contents: read
   packages: write
 jobs:
-  route:
-    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ${{ fromJSON(inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      runs-on: ${{ steps.r.outputs.runs-on }}
-      trusted: ${{ steps.trust.outputs.trusted }}
-    steps:
-      - id: trust
-        uses: $/actions/route
-      - id: r
-        env:
-          RUNS_ON: ${{ inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"' }}
-          TRUSTED: ${{ steps.trust.outputs.trusted }}
-          WHY: ${{ steps.trust.outputs.why }}
-        run: |
-          set -euo pipefail
-          runs_on=$RUNS_ON
-          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
-            echo "::notice::build: $RUNS_ON, hosted BuildKit (trusted: $TRUSTED - $WHY)"
-          elif [ "$TRUSTED" = true ]; then
-            echo "::notice::build: $RUNS_ON, local BuildKit ($WHY)"
-          else
-            runs_on='"ubuntu-latest"'
-            echo "::warning::build on ubuntu-latest: $WHY"
-          fi
-          echo "runs-on=$runs_on" >> "$GITHUB_OUTPUT"
-
   build:
-    needs: route
-    if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.route.result == 'success' || needs.route.result == 'skipped') }}
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    if: github.event_name != 'schedule'
+    runs-on: ${{ fromJSON(inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -103,8 +71,32 @@ jobs:
     outputs:
       image: ${{ steps.name.outputs.image }}
       digest: ${{ steps.artifact.outputs.digest }}
-      runs-on: ${{ needs.route.outputs.runs-on || inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"' }}
-    steps:
+      runs-on: ${{ inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"' }}
+      trusted: ${{ steps.trust.outputs.trusted }}
+      elsewhere: ${{ steps.gate.outputs.elsewhere }}
+    steps: &steps
+      # WHY: decided in the job that builds, so every attempt decides again; only bash and API calls run before it.
+      - id: trust
+        if: env.PUBLISH == 'true'
+        uses: $/actions/route
+      - id: gate
+        if: env.PUBLISH == 'true'
+        env:
+          RUNS_ON: ${{ inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"' }}
+          TRUSTED: ${{ steps.trust.outputs.trusted }}
+          WHY: ${{ steps.trust.outputs.why }}
+        run: |
+          set -euo pipefail
+          elsewhere=false
+          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+            echo "::notice::build: hosted BuildKit (trusted: $TRUSTED - $WHY)"
+          elif [ "$TRUSTED" = true ]; then
+            echo "::notice::build: $RUNS_ON, local BuildKit ($WHY)"
+          else
+            elsewhere=true
+            echo "::warning::build on ubuntu-latest: $WHY"
+          fi
+          echo "elsewhere=$elsewhere" >> "$GITHUB_OUTPUT"
       - id: name
         env:
           IMG: ${{ inputs.image }}
@@ -117,6 +109,7 @@ jobs:
           scope=${SCOPE:-${image#*/}}
           { echo "image=$image"; echo "name=${image##*/}"; echo "scope=${scope//\//-}"; } >> "$GITHUB_OUTPUT"
       - id: paths
+        if: steps.gate.outputs.elsewhere != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PATHS: ${{ inputs.paths }}
@@ -167,18 +160,6 @@ jobs:
             shown="${pats[*]}"
             echo "::notice title=build::skipped - none of ${#files[@]} changed paths matches $shown"
             echo "### build: skipped - none of ${#files[@]} changed paths matches \`$shown\`" >> "$GITHUB_STEP_SUMMARY"
-          fi
-      # WHY: "Re-run failed jobs" reuses route's outputs from the first attempt.
-      - id: rerun
-        if: ${{ env.PUBLISH == 'true' && runner.environment != 'github-hosted' }}
-        env:
-          OWNER: karpiq24
-          TRIGGERING: ${{ github.triggering_actor }}
-        run: |
-          set -euo pipefail
-          if [ "$TRIGGERING" != "$GITHUB_ACTOR" ] && [ "$TRIGGERING" != "$OWNER" ]; then
-            echo "::error::job re-run by $TRIGGERING of a run by $GITHUB_ACTOR on a self-hosted runner - re-run the whole workflow (route sends it to ubuntu-latest)"
-            exit 1
           fi
       - if: steps.paths.outputs.build == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -297,3 +278,19 @@ jobs:
       - name: remove GHCR credentials
         if: ${{ always() && runner.environment != 'github-hosted' }}
         run: rm -rf "$RUNNER_TEMP/docker"
+
+  hosted:
+    needs: build
+    if: needs.build.outputs.elsewhere == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: read
+    env:
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    outputs:
+      digest: ${{ steps.artifact.outputs.digest }}
+      runs-on: '"ubuntu-latest"'
+    steps: *steps
