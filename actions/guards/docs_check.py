@@ -585,7 +585,7 @@ def check(repo: Path, base: str | None, config: Config, read=read_git) -> tuple[
     return findings, len(current), total
 
 
-def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout, read=read_git) -> int:
+def run(repo: Path, base: str | None, mode: str, github: bool, out=None, read=read_git) -> int:
     config = load_config(repo)
     if base:
         try:
