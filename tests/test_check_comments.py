@@ -454,6 +454,39 @@ class LanguageTest(unittest.TestCase):
         )
         self.assertEqual(lines("src/a.astro", text), [2, 4, 13, 16, 19])
 
+    def test_unclosed_tag_with_quotes(self):
+        self.assertEqual(lines("src/a.astro", "<script>\n// prose\n</script 'a\">\n<p>{/* after */}</p>\n"), [2, 4])
+        self.assertEqual(lines("src/a.astro", "<script>\n</script 'a>\n// prose ' b"), [])
+
+    def test_unclosed_template_blocks_are_text(self):
+        text = (
+            '<!-- {# a #}\n{% comment "{% comment %}b{% endcomment %}" %}\n<script> {{ <style>/* c */</style>\n<script'
+        )
+        self.assertEqual(check_comments.disallowed_comments("a.html", text), [(1, "a"), (2, "b"), (3, "c")])
+
+    def test_scan_time_is_linear(self):
+        # WHY: the margin is wide on purpose: a linear scan takes well under a second, the old ones timed out on all cases.
+        cases = {
+            "unclosed quoted tag": ("a.astro", "<script><script" + ' "a"' * 5000),
+            "many comments": ("a.html", "{# TODO(#1) a #}\n" * 100_000),
+            **{
+                f"unclosed {opener}": ("a.html", opener * (1_000_000 // len(opener)))
+                for opener in ("<!--", "{#", "{% comment %}", "<script>", "<style>", "<script", "<style")
+            },
+            "unclosed tags in a script": ("a.html", "<script>" + "{# {{ {% " * 100_000 + "</script>"),
+        }
+        code = "import sys, check_comments as c; c.disallowed_comments(sys.argv[1], sys.stdin.read(), c.Policy())"
+        for name, (path, text) in cases.items():
+            with self.subTest(name):
+                subprocess.run(
+                    [sys.executable, "-c", code, path],
+                    cwd=SCRIPT.parent,
+                    input=text,
+                    text=True,
+                    timeout=20,
+                    check=True,
+                )
+
     def test_htaccess_full_line_comments(self):
         text = "# rewrite prose\nRewriteEngine On\nRewriteRule ^old$ /new [R=301,L] # inline is not a comment\n"
         self.assertEqual(lines("public/.htaccess", text), [1])

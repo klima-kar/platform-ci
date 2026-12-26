@@ -50,6 +50,7 @@ import sys
 import tempfile
 import tokenize
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -116,18 +117,21 @@ WHY = re.compile(r"^WHY:\s*\S")
 GHA_PIN_VERSION = re.compile(r"^v\d+(?:\.\d+)*$")
 GHA_PIN_LINE = re.compile(r"@[0-9a-f]{40}\b")
 
-TEMPLATE_COMMENT_PATTERN = r"\{#(.*?)#\}|\{%\s*comment(?:\s+\"[^\"]*\")?\s*%\}(.*?)\{%\s*endcomment\s*%\}"
-TEMPLATE_COMMENT = re.compile(TEMPLATE_COMMENT_PATTERN, re.S)
-HTML_BLOCK = re.compile(
-    TEMPLATE_COMMENT_PATTERN + r"|<!--(.*?)-->|<script\b(?P<tag>[^>]*)>(?P<script>.*?)</script\s*>"
-    r"|<style\b[^>]*>(?P<style>.*?)</style\s*>",
-    re.S | re.I,
-)
+TEMPLATE_BLOCKS = {
+    "note": (r"\{#", r"#\}"),
+    "comment": (r"\{%\s*comment(?:\s+\"[^\"]*\")?\s*%\}", r"\{%\s*endcomment\s*%\}"),
+}
+HTML_BLOCKS = {
+    **TEMPLATE_BLOCKS,
+    "html": (r"<!--", r"-->"),
+    "script": (r"<script\b[^>]*>?", r"</script\s*>"),
+    "style": (r"<style\b[^>]*>?", r"</style\s*>"),
+}
+TEMPLATE_TAGS = {"value": (r"\{\{", r"\}\}"), "tag": (r"\{%", r"%\}"), "note": (r"\{#", r"#\}")}
 STYLE_LANG = re.compile(r"""(?:^|\s)lang\s*=\s*["']?(scss|sass|less)\b""", re.I)
 QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 CSS_URL = re.compile(r"(?<![\w-])url\(\s*(?=[^\s'\"])", re.I)
 SCRIPT_TYPE = re.compile(r"""(?:^|\s)type\s*=\s*["']?([^"'\s>]+)""", re.I)
-TEMPLATE_TAG = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}", re.S)
 ASTRO_RAW_ATTRIBUTE = re.compile(r"\sis:raw\b")
 JS_SCRIPT_TYPE = re.compile(r"(?:text|application)/(?:java|ecma)script|module", re.I)
 MARKUP_TAG = re.compile(r"<(/?)([A-Za-z][\w.:-]*)?")
@@ -289,7 +293,7 @@ def js_comments(
 ) -> list[Comment]:
     """`markup`: text is an Astro template - markup with `{expression}` holes whose JSX elements nest again."""
     comments: list[Comment] = []
-    n = len(text)
+    n, last_tag_end = len(text), text.rfind(">") + 1
     state = {"line": 1 + line_offset, "code": False, "kind": "start", "value": ""}
     previous_standalone = -1
     contexts: list[list] = []
@@ -389,7 +393,8 @@ def js_comments(
     def raw_element(tag_start: int, i: int, name: str, literal: bool) -> int:
         nested, close = 1, None
         tags = re.compile(rf"<(/?){re.escape(name)}(?=[\s/>])(?:\"[^\"]*\"|'[^']*'|[^>])*?(/?)>")
-        for close in tags.finditer(text, i):
+        # WHY: up to the last ">" every tag has an end, so the regex never retries its quotes (exponential without one).
+        for close in tags.finditer(text, i, last_tag_end):
             nested += -1 if close.group(1) else 0 if close.group(2) or not literal else 1
             if nested == 0:
                 break
@@ -939,34 +944,57 @@ def is_js_script(tag: str) -> bool:
     return script_type is None or bool(JS_SCRIPT_TYPE.fullmatch(script_type.group(1)))
 
 
-def regex_comments(pattern: re.Pattern[str], text: str) -> list[Comment]:
-    return [
-        Comment(text.count("\n", 0, m.start()) + 1, next(g for g in m.groups() if g is not None).strip(), block=True)
-        for m in pattern.finditer(text)
-    ]
+def closed_blocks(
+    text: str, blocks: dict[str, tuple[str, str]], flags: int = 0
+) -> Iterator[tuple[str, int, re.Match[str], re.Match[str]]]:
+    """(kind, line, opener, closer) of each block, first opener first; an opener without a closer is plain text."""
+    blocks = dict(blocks)
+    at, seen, line = 0, 0, 1
+    while blocks:
+        # WHY: the empty group names the kind from the end; around the opener it would make the search 3 times slower.
+        openers = "|".join(f"{opener}(?P<{kind}>)" for kind, (opener, _) in blocks.items())
+        start = re.compile(openers, flags).search(text, at)
+        if not start:
+            return
+        kind = str(start.lastgroup)
+        closer = re.compile(blocks[kind][1], flags)
+        end = closer.search(text, start.end())
+        if end:
+            line += text.count("\n", seen, start.start())
+            seen = start.start()
+            yield kind, line, start, end
+            at = end.end()
+            continue
+        at = start.start() + 1
+        # WHY: a quoted note in {% comment "..." %} can hold a whole block, so look from inside the opener.
+        if not closer.search(text, at):
+            del blocks[kind]
+
+
+def blank_template_tags(text: str) -> str:
+    parts, done = [], 0
+    for _, _, start, end in closed_blocks(text, TEMPLATE_TAGS):
+        parts += [text[done : start.start()], re.sub(r"[^\n]", " ", text[start.start() : end.end()])]
+        done = end.end()
+    return "".join(parts) + text[done:]
 
 
 def template_comments(text: str) -> list[Comment]:
     """Django/Jinja and HTML comments, JavaScript <script> (template tags blanked) and <style> blocks in one pass."""
     comments: list[Comment] = []
-    for m in HTML_BLOCK.finditer(text):
-        line = text.count("\n", 0, m.start()) + 1
-        if m.group("script") is not None:
-            body_line = text.count("\n", 0, m.start("script"))
-            inner = regex_comments(TEMPLATE_COMMENT, m.group("script"))
-            comments += [c._replace(line=c.line + body_line) for c in inner]
-            if is_js_script(m.group("tag")):
-                code = TEMPLATE_TAG.sub(lambda t: re.sub(r"[^\n]", " ", t.group(0)), m.group("script"))
-                comments += js_comments(code, line_offset=body_line, lang="js")
-        elif m.group("style") is not None:
-            comments += css_comments(
-                m.group("style"),
-                line_offset=text.count("\n", 0, m.start("style")),
-                lang="css",
-                flavor=style_flavor(m.group(0)),
-            )
+    for kind, line, start, end in closed_blocks(text, HTML_BLOCKS, re.I):
+        body = text[start.end() : end.start()]
+        body_line = line - 1 + start.group().count("\n")
+        if kind == "script":
+            for _, inner_line, inner, inner_end in closed_blocks(body, TEMPLATE_BLOCKS):
+                note = body[inner.end() : inner_end.start()].strip()
+                comments.append(Comment(body_line + inner_line, note, block=True))
+            if is_js_script(start.group()):
+                comments += js_comments(blank_template_tags(body), line_offset=body_line, lang="js")
+        elif kind == "style":
+            comments += css_comments(body, line_offset=body_line, lang="css", flavor=style_flavor(start.group()))
         else:
-            comments.append(Comment(line, next(g for g in m.groups() if g is not None).strip(), block=True))
+            comments.append(Comment(line, body.strip(), block=True))
     return sorted(comments, key=lambda c: c.line)
 
 
