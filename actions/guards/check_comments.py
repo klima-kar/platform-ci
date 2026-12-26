@@ -44,6 +44,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1292,10 +1293,6 @@ def self_test() -> int:
         **os.environ,
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_AUTHOR_NAME": "t",
-        "GIT_AUTHOR_EMAIL": "t@example.invalid",
-        "GIT_COMMITTER_NAME": "t",
-        "GIT_COMMITTER_EMAIL": "t@example.invalid",
     }
     baseline = json.dumps({"app/old.py": ["legacy note"]})
     pin = "actions/checkout@" + "a" * 40
@@ -1376,12 +1373,13 @@ def self_test() -> int:
     ]
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
+        template = Path(tmp) / "template"
+        subprocess.run(
+            ["git", "init", "-q", "--template=", "-b", "main", str(template)], env=env, check=True, capture_output=True
+        )
         for n, (name, files, expected, fragment) in enumerate(cases):
             repo = Path(tmp) / str(n)
-            repo.mkdir()
-            subprocess.run(
-                ["git", "-C", str(repo), "init", "-q", "-b", "main"], env=env, check=True, capture_output=True
-            )
+            shutil.copytree(template, repo)
             for rel, text in files.items():
                 (repo / rel).parent.mkdir(parents=True, exist_ok=True)
                 (repo / rel).write_text(text, encoding="utf-8")

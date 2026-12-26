@@ -636,18 +636,10 @@ def self_test() -> int:
         **os.environ,
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_AUTHOR_NAME": "t",
-        "GIT_AUTHOR_EMAIL": "t@example.invalid",
-        "GIT_COMMITTER_NAME": "t",
-        "GIT_COMMITTER_EMAIL": "t@example.invalid",
     }
 
-    def sh(repo: Path, *args: str) -> None:
-        subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True)
-
-    def write(repo: Path, rel: str, text: str) -> None:
-        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-        (repo / rel).write_text(text, encoding="utf-8")
+    def sh(repo: Path, *args: str, stdin: bytes = b"") -> None:
+        subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True, input=stdin)
 
     big = "x" * (DEFAULT_MAX_BYTES + 1)
     frozen = {"docs/old.md": "y" * 20_000, DEFAULT_BASELINE: json.dumps({"docs/old.md": 20_000})}
@@ -706,23 +698,29 @@ def self_test() -> int:
         ),
         ("missing anchor", {"docs/b.md": "# B\n"}, {"docs/a.md": "[x](b.md#c)\n"}, 1, "no heading #c in docs/b.md"),
     ]
+
+    def commits() -> bytes:
+        """Every case as branches base-N and change-N in one `git fast-import` stream: one git process, not six a case."""
+        out = io.BytesIO()
+        for n, (_, base_state, change, _, _) in enumerate(cases):
+            for ref, files in ((f"base-{n}", base_state), (f"change-{n}", change)):
+                out.write(f"commit refs/heads/{ref}\ncommitter t <t@example.invalid> 0 +0000\ndata 0\n".encode())
+                if ref != f"base-{n}":
+                    out.write(f"from refs/heads/base-{n}\n".encode())
+                for rel, text in files.items():
+                    data = text.encode()
+                    out.write(f"M 100644 inline {rel}\ndata {len(data)}\n".encode() + data + b"\n")
+        return out.getvalue()
+
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
-        for n, (name, base_state, change, expected, fragment) in enumerate(cases):
-            repo = Path(tmp) / str(n)
-            repo.mkdir()
-            sh(repo, "init", "-q", "-b", "main")
-            for rel, text in base_state.items():
-                write(repo, rel, text)
-            sh(repo, "add", "-A")
-            sh(repo, "commit", "-q", "-m", "base")
-            sh(repo, "switch", "-q", "-c", "change")
-            for rel, text in change.items():
-                write(repo, rel, text)
-            sh(repo, "add", "-A")
-            sh(repo, "commit", "-q", "-m", "change")
+        repo = Path(tmp)
+        sh(repo, "init", "-q", "-b", "main")
+        sh(repo, "fast-import", "--quiet", stdin=commits())
+        for n, (name, _, _, expected, fragment) in enumerate(cases):
+            sh(repo, "checkout", "-q", "-f", f"change-{n}")
             buf = io.StringIO()
-            code = run(repo, "main", "enforce", False, buf)
+            code = run(repo, f"base-{n}", "enforce", False, buf)
             output = buf.getvalue()
             if code != expected or fragment not in output:
                 failures += 1

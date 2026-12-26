@@ -207,6 +207,36 @@ class EntryPointTest(unittest.TestCase):
         )
         self.assertIn("self-test failed (exit 2)", log)
 
+    def test_checkers_run_at_the_same_time_and_report_in_order(self):
+        """Each checker waits until all four have started; one after another they would never meet."""
+        fake = self.tmp / "fake-python"
+        fake.write_text(
+            f"""#!/bin/sh
+touch "{self.tmp}/started-$(basename "$1")"
+for _ in $(seq 200); do
+  [ "$(ls "{self.tmp}" | grep -c ^started-)" -eq 4 ] && exec python3 "$@"
+  sleep 0.1
+done
+exit 9
+""",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        summary = self.tmp / "summary"
+        rc, log = self.guards(
+            self.repo({}, {"app.py": "print(1)\n"}),
+            "--base",
+            "main",
+            "--github",
+            env={"PYTHON": str(fake), "GITHUB_STEP_SUMMARY": str(summary)},
+        )
+        self.assertEqual(rc, 0, log)
+        groups = [line for line in log.splitlines() if line.startswith("::group::")]
+        self.assertEqual(groups, [f"::group::guards: {name}" for name in CHECKERS])
+        text = summary.read_text(encoding="utf-8")
+        self.assertEqual(text.count("### guards"), 1)
+        self.assertTrue(text.rstrip().endswith("| docs budget | ok |"), text)
+
     def test_github_summary_and_annotation(self):
         summary = self.tmp / "summary"
         rc, log = self.guards(
