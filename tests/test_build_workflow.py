@@ -26,7 +26,7 @@ NOW = int(dt.datetime(2026, 11, 26, 12, 0, tzinfo=dt.timezone.utc).timestamp())
 PKG = "orgs/klima-kar/packages/container/app"
 
 FAKE_GH = r"""
-import json, os, subprocess, sys
+import json, os, sys
 args = sys.argv[1:]
 assert args and args[0] == "api", args
 method, jq, paginate, path, fields, i = "GET", None, False, None, [], 1
@@ -58,6 +58,7 @@ pages = route["pages"] if paginate and "pages" in route else ([route["body"]] if
 for page in pages:
     data = json.dumps(page)
     if jq:
+        import subprocess
         sys.stdout.write(subprocess.run(["jq", "-r", jq], input=data, text=True, capture_output=True, check=True).stdout)
     else:
         sys.stdout.write(data + "\n")
@@ -98,7 +99,7 @@ class FakeGh:
         self.tmp = tmp
         (tmp / "bin").mkdir(exist_ok=True)
         gh = tmp / "bin" / "gh"
-        gh.write_text(f"#!{sys.executable}\n{FAKE_GH}", encoding="utf-8")
+        gh.write_text(f"#!{sys.executable} -IS\n{FAKE_GH}", encoding="utf-8")
         gh.chmod(0o755)
         (tmp / "routes.json").write_text(json.dumps(routes), encoding="utf-8")
         (tmp / "calls").write_text("", encoding="utf-8")

@@ -6,27 +6,17 @@ Run: python3 -m unittest discover -s tests
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from support import ENV, run_main
+
 SCRIPT = Path(__file__).resolve().parent.parent / "actions" / "guards" / "gate_files.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import gate_files  # noqa: E402
-
-ENV = {
-    **os.environ,
-    "GIT_CONFIG_GLOBAL": os.devnull,
-    "GIT_CONFIG_NOSYSTEM": "1",
-    "GIT_AUTHOR_NAME": "t",
-    "GIT_AUTHOR_EMAIL": "t@example.invalid",
-    "GIT_COMMITTER_NAME": "t",
-    "GIT_COMMITTER_EMAIL": "t@example.invalid",
-}
-ENV.pop("GITHUB_STEP_SUMMARY", None)
 
 
 class GlobTest(unittest.TestCase):
@@ -85,14 +75,7 @@ class GateFilesTest(unittest.TestCase):
         return self
 
     def run_script(self, *args: str, env: dict | None = None) -> tuple[int, str]:
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), str(self.root), "--base", "main", *args],
-            env=env or ENV,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return result.returncode, result.stdout + result.stderr
+        return run_main(gate_files, str(self.root), "--base", "main", *args, env=env)
 
     def test_no_gate_files(self):
         self.write("src/app.py").commit()
