@@ -377,6 +377,58 @@ class ActionStepTest(unittest.TestCase):
         self.assertIn("modes: agents enforce, comments enforce, docs observe", log)
 
 
+class SelfTestGitTest(unittest.TestCase):
+    """The self-tests run on every call: few git processes, yet a git that answers wrong still fails them."""
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def self_test(self, script: str, on_git: str = "", **env: str) -> tuple[int, str]:
+        fake = self.tmp / "git"
+        fake.write_text(
+            f'#!/bin/sh\necho "$*" >> "{self.tmp}/calls"\n{on_git}\nexec {shutil.which("git")} "$@"\n',
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        result = subprocess.run(
+            [sys.executable, str(GUARDS_DIR / script), "--self-test"],
+            env={**ENV, "PATH": f"{self.tmp}:{ENV['PATH']}", **env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode, result.stdout + result.stderr
+
+    def test_git_processes_do_not_grow_with_the_cases(self):
+        for script in ("agents_check.py", "check_comments.py", "docs_check.py"):
+            with self.subTest(script=script):
+                (self.tmp / "calls").unlink(missing_ok=True)
+                rc, log = self.self_test(script)
+                self.assertEqual(rc, 0, log)
+                self.assertLessEqual(len((self.tmp / "calls").read_text(encoding="utf-8").splitlines()), 15)
+
+    def test_wrong_answers_of_git_fail_the_self_test(self):
+        for script, words in (
+            ("agents_check.py", "ls-files"),
+            ("agents_check.py", "diff"),
+            ("check_comments.py", "ls-files"),
+            ("docs_check.py", "ls-files"),
+            ("docs_check.py", "diff --name-only"),
+            ("docs_check.py", "--diff-filter=A"),
+            ("docs_check.py", "diff -U0"),
+        ):
+            with self.subTest(script=script, words=words):
+                rc, log = self.self_test(script, f'case "$*" in *"{words}"*) exit 0 ;; esac')
+                self.assertEqual(rc, 2, log)
+
+    def test_files_the_user_ignores_everywhere_do_not_matter(self):
+        write(self.tmp, {"git-config/git/ignore": "*.md\n"})
+        for script in ("agents_check.py", "docs_check.py"):
+            with self.subTest(script=script):
+                rc, log = self.self_test(script, XDG_CONFIG_HOME=str(self.tmp / "git-config"))
+                self.assertEqual(rc, 0, log)
+
+
 class HookEnvironmentTest(unittest.TestCase):
     """Run from a git hook, the checkers inherit GIT_DIR and GIT_INDEX_FILE of the repository being committed to."""
 

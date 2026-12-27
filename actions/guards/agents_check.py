@@ -356,7 +356,15 @@ def escape(value: str, prop: bool = False) -> str:
     return value.replace(":", "%3A").replace(",", "%2C") if prop else value
 
 
-def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -> int:
+def run(
+    repo: Path,
+    base: str | None,
+    mode: str,
+    github: bool,
+    out=sys.stdout,
+    list_files=list_files,
+    changed_files=changed_files,
+) -> int:
     files = list_files(repo)
     problems: list[Problem] = []
     has_agent_files = check_layout(repo, files, problems)
@@ -427,16 +435,36 @@ def self_test() -> int:
         "GIT_CONFIG_NOSYSTEM": "1",
     }
 
-    def sh(repo: Path, *args: str, stdin: bytes = b"") -> None:
-        subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True, input=stdin)
+    def sh(repo: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True)
+
+    def write(repo: Path, files: dict[str, str]) -> None:
+        for rel, text in files.items():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(text, Link):
+                (repo / rel).symlink_to(text)
+            else:
+                (repo / rel).write_text(text, encoding="utf-8")
 
     def skill(description: str) -> str:
         return f"---\nname: s\ndescription: {description}\n---\nbody\n"
 
     big, ok_size = "x" * (INSTRUCTION_MAX_BYTES + 1), "x" * INSTRUCTION_MAX_BYTES
     long_desc, ok_desc = "d" * (DESCRIPTION_MAX_CHARS + 1), "ż" * DESCRIPTION_MAX_CHARS
-    base_files = {"AGENTS.md": "# a\n", ".agents/skills/s/SKILL.md": skill("short")}
+    base_files = {
+        "AGENTS.md": "# a\n",
+        ".agents/skills/s/SKILL.md": skill("short"),
+        ".claude/skills": Link("../.agents/skills"),
+    }
+    git_case = "changed, added and untouched files in git"
     cases = [
+        (
+            git_case,
+            {**base_files, "pkg/AGENTS.md": big},
+            {"AGENTS.md": big, "p/CLAUDE.md": "# c\n"},
+            1,
+            "agents: 2 touched by this change, 1 other",
+        ),
         ("oversized AGENTS.md in the change", base_files, {"AGENTS.md": big}, 1, "AGENTS.md: 10001 B"),
         ("AGENTS.md at the limit", base_files, {"AGENTS.md": ok_size}, 0, "agents: ok"),
         (
@@ -492,30 +520,25 @@ def self_test() -> int:
         ("no AGENTS.md", {"README.md": "x\n"}, {".mcp.json": "{}\n"}, 1, "no AGENTS.md in the root"),
     ]
 
-    def commits() -> bytes:
-        """Every case as branches base-N and change-N in one `git fast-import` stream: one git process, not six a case."""
-        out = io.BytesIO()
-        for n, (_, base_state, change, _, _) in enumerate(cases):
-            for ref, files in ((f"base-{n}", base_state), (f"change-{n}", change)):
-                out.write(f"commit refs/heads/{ref}\ncommitter t <t@example.invalid> 0 +0000\ndata 0\n".encode())
-                if ref != f"base-{n}":
-                    out.write(f"from refs/heads/base-{n}\n".encode())
-                for rel, text in files.items():
-                    data, kind = text.encode(), "120000" if isinstance(text, Link) else "100644"
-                    out.write(f"M {kind} inline {rel}\ndata {len(data)}\n".encode() + data + b"\n")
-                if ref == f"base-{n}" and ".agents/skills/s/SKILL.md" in files:
-                    out.write(b"M 120000 inline .claude/skills\ndata 17\n../.agents/skills\n")
-        return out.getvalue()
-
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
-        repo = Path(tmp)
-        sh(repo, "init", "-q", "-b", "main")
-        sh(repo, "fast-import", "--quiet", stdin=commits())
-        for n, (name, _, _, expected, fragment) in enumerate(cases):
-            sh(repo, "checkout", "-q", "-f", f"change-{n}")
+        for n, (name, base_state, change, expected, fragment) in enumerate(cases):
+            repo = Path(tmp) / str(n)
             buf = io.StringIO()
-            code = run(repo, f"base-{n}", "enforce", False, buf)
+            # WHY: git takes most of the time and every case asks it the same, so one case proves git, the rest the rules.
+            if name == git_case:
+                write(repo, base_state)
+                sh(repo, "init", "-q", "--template=")
+                sh(repo, "add", "-A", "-f")
+                sh(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base")
+                write(repo, change)
+                sh(repo, "add", "-A", "-f")
+                code = run(repo, "HEAD", "enforce", False, buf)
+            else:
+                state = {**base_state, **change}
+                write(repo, state)
+                known = {"list_files": lambda _, s=state: sorted(s), "changed_files": lambda *_, c=change: set(c)}
+                code = run(repo, "HEAD", "enforce", False, buf, **known)
             output = buf.getvalue()
             if code != expected or fragment not in output:
                 failures += 1
