@@ -7,6 +7,7 @@ Run: python3 -m unittest discover -s tests
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -15,6 +16,7 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / "actions" / "guards" / "check_comments.py"
 sys.path.insert(0, str(SCRIPT.parent))
@@ -679,8 +681,8 @@ class CheckTest(unittest.TestCase):
         code, out = self.repo.check("--base", "main", "--mode", "enforce")
         self.assertEqual(code, 1, out)
         self.assertIn("error: app/b.py:1", out)
-        self.assertIn("notice: app/old.py: 1 comment(s) outside .comment-baseline.json", out)
-        self.assertIn("1 new, 1 in untouched files", out)
+        self.assertNotIn("app/old.py", out)
+        self.assertIn("comments: 1 new (mode enforce, base main", out)
 
     def test_untouched_only_passes_enforce(self):
         self.repo.write("app/old.py", "# legacy\nx = 1\n").commit()
@@ -688,7 +690,25 @@ class CheckTest(unittest.TestCase):
         self.repo.write("README.md", "# r\n").commit()
         code, out = self.repo.check("--base", "main", "--mode", "enforce")
         self.assertEqual(code, 0, out)
-        self.assertIn("notice: app/old.py", out)
+        self.assertIn("comments: ok", out)
+
+    def test_base_reads_only_changed_files(self):
+        self.repo.write(".gitignore", "gen/\n").write("app/old.py", "# legacy\n").write("app/gone.py").write("app/b.py")
+        self.repo.write("gen/a.py", "# generated\n").git("add", "-f", "gen/a.py").commit()
+        self.repo.git("switch", "-q", "-c", "pr").git("rm", "-q", "--cached", "gen/a.py")
+        self.repo.write("app/b.py", "# narration\n").write("app/zażółć *.py", "# odd\n")
+        (self.repo.root / "app/gone.py").unlink()
+        (self.repo.root / "app/link.py").symlink_to("old.py")
+        self.repo.commit().write("app/new.py", "# untracked\n")
+        out = io.StringIO()
+        with mock.patch.object(check_comments, "read_text", wraps=check_comments.read_text) as read:
+            code = check_comments.run(self.repo.root, "main", "enforce", False, out)
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertEqual(
+            [call.args[0].relative_to(self.repo.root).as_posix() for call in read.call_args_list],
+            ["app/b.py", "app/new.py", "app/zażółć *.py"],
+        )
+        self.assertIn("comments: 3 new", out.getvalue())
 
     def test_auto_and_off(self):
         self.repo.write("app/x.py", "# narration\nx = 1\n").commit()
