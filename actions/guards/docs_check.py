@@ -41,6 +41,7 @@ Exit: 0 = ok or observe mode, 1 = findings in enforce mode, 2 = usage error or f
 from __future__ import annotations
 
 import argparse
+import ast
 import io
 import json
 import os
@@ -141,7 +142,7 @@ ATX = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 ESCAPED = re.compile(r"\\([!-/:-@\[-`{-~])")
 SETEXT = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 HTML_ID = re.compile(r"""\b(?:id|name)\s*=\s*["']([^"']+)["']""", re.I)
-HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
 LINE_ANCHOR = re.compile(r"^L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?$")
 
 
@@ -250,18 +251,17 @@ def load_config(repo: Path) -> Config:
         raise RuntimeError(f"{CONFIG_FILE}: {exc}") from exc
 
 
-def git(repo: Path, *args: str, check: bool = True) -> str:
+def git_bytes(repo: Path, *args: str) -> bytes:
     result = subprocess.run(
-        ["git", "-C", str(repo), "-c", "core.quotePath=false", *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
+        ["git", "-C", str(repo), "-c", "core.quotePath=false", *args], capture_output=True, check=False
     )
-    if check and result.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)}: {result.stderr.strip()}")
+    if result.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {result.stderr.decode('utf-8', 'replace').strip()}")
     return result.stdout
+
+
+def git(repo: Path, *args: str) -> str:
+    return io.TextIOWrapper(io.BytesIO(git_bytes(repo, *args)), "utf-8", "replace").read()
 
 
 def git_paths(repo: Path, untracked: bool = True) -> list[str]:
@@ -293,17 +293,24 @@ def changed_files(repo: Path, base: str) -> Change:
     return Change(merge_base, changed | untracked, added | untracked, untracked)
 
 
-def added_lines(repo: Path, change: Change, rel: str) -> set[int] | None:
-    """New-side line numbers the change adds to REL; None = every line (an untracked file)."""
-    if rel in change.untracked:
-        return None
-    out = git(repo, "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", change.merge_base, "--", rel)
-    lines: set[int] = set()
-    for row in out.split("\n"):
-        m = HUNK.match(row)
-        if m:
-            start, count = int(m.group(1)), int(m.group(2) or 1)
-            lines.update(range(start, start + count))
+def added_lines(repo: Path, merge_base: str) -> dict[str, set[int]]:
+    """New-side line numbers added since MERGE_BASE per tracked .md file; a file without added text may be absent."""
+    options = ["-U0", "--no-renames", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"]
+    out = git_bytes(repo, "diff", *options, merge_base, "--", *(f":(icase)*{suffix}" for suffix in SUFFIXES))
+    lines: dict[str, set[int]] = {}
+    # WHY: decoded here, not by git(): its newline translation would let text after a lone CR pass for a patch header.
+    for patch in ("\n" + out.decode("utf-8", "replace")).split("\ndiff --git ")[1:]:
+        header, start, hunks = patch.partition("\n@@ ")
+        if not hunks:
+            continue
+        name = header.rpartition("\n+++ ")[2].rstrip("\t")
+        if name.startswith('"'):
+            name = ast.literal_eval(name)
+        lines[name[2:]] = {
+            number
+            for m in HUNK.finditer(start + hunks)
+            for number in range(int(m.group(1)), int(m.group(1)) + int(m.group(2) or 1))
+        }
     return lines
 
 
@@ -539,13 +546,18 @@ def check(repo: Path, base: str | None, config: Config) -> tuple[list[Finding], 
             known.add(path)
             path = posixpath.dirname(path)
     cache: dict[str, set[str]] = {}
+    added: dict[str, set[int]] | None = None
     for rel in current:
         if change is not None and rel not in change.changed:
             continue
         lines = None
         if config.prose_scope(rel):
             lines = read_lines(repo, rel)
-            wanted = None if change is None else added_lines(repo, change, rel)
+            wanted = None
+            if change is not None and rel not in change.untracked:
+                if added is None:
+                    added = added_lines(repo, change.merge_base)
+                wanted = added.get(rel, set())
             for number, (line, prose) in enumerate(zip(lines, prose_mask(lines)), 1):
                 if not prose or (wanted is not None and number not in wanted):
                     continue
