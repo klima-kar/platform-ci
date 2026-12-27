@@ -25,8 +25,8 @@ jsdoc_export_dirs (path prefixes), extra_directives (regular expressions matched
 all languages), baseline_file (default .comment-baseline.json). Default excludes: migrations/, node_modules/, dist/,
 build/, .venv/, vendor/, static/ and minified *.min.js.
 
-"Who touches, fixes": with --base only comments in files the change touches count, the rest are notices (one per
-file). Without --base the whole tree counts (local runs, pre-commit, push).
+"Who touches, fixes": with --base only files the change touches are read and graded. Without --base the whole tree
+counts (local runs, pre-commit, push).
 Modes: observe (default; findings are warnings, exit 0), enforce (findings fail, exit 1), auto (observe when the
 repository has the baseline or the config, otherwise skipped with a notice), off (skipped).
 Baseline helpers: --init (all current comments of tracked files), --prune [PATH...] (drops entries that are gone,
@@ -1080,11 +1080,14 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
     return result.stdout
 
 
-def list_files(repo: Path, untracked: bool = True) -> list[str]:
-    """Tracked (+ untracked non-ignored) files that still exist."""
+def list_files(repo: Path, untracked: bool = True, only: set[str] | None = None) -> list[str]:
+    """Tracked (+ untracked non-ignored) files that still exist, of ONLY when given."""
     args = ["ls-files", "-z", "--cached"] + (["--others", "--exclude-standard"] if untracked else [])
     out = git(repo, *args)
-    return sorted({f for f in out.split("\0") if f and (repo / f).is_file() and not (repo / f).is_symlink()})
+    files = {f for f in out.split("\0") if f}
+    if only is not None:
+        files &= only
+    return sorted(f for f in files if (repo / f).is_file() and not (repo / f).is_symlink())
 
 
 def changed_files(repo: Path, base: str) -> set[str]:
@@ -1217,16 +1220,13 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
             print(f"::warning title=comments::{escape(text)}" if github else f"warning: {text}", file=out)
             base = None
     touched: list[tuple[str, int, str]] = []
-    other: dict[str, int] = {}
-    for rel, text in candidates(repo, policy, list_files(repo)).items():
+    for rel, text in candidates(repo, policy, list_files(repo, only=changed)).items():
         allowed = Counter(baseline.get(rel, Counter()))
         for line, comment in disallowed_comments(rel, text, policy):
             if allowed[comment] > 0:
                 allowed[comment] -= 1
-            elif changed is None or rel in changed:
-                touched.append((rel, line, comment))
             else:
-                other[rel] = other.get(rel, 0) + 1
+                touched.append((rel, line, comment))
 
     hint = "say it in code (names, types, tests) or write `WHY: <reason>` / `TODO(#issue)`"
     level = "error" if mode == "enforce" else "warning"
@@ -1240,22 +1240,11 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
             print(f"::{level} file={escape(rel, True)},line={line},title=comments::{escape(message)}", file=out)
         else:
             print(f"{level}: {rel}:{line}: {message}", file=out)
-    for n, (rel, count) in enumerate(sorted(other.items())):
-        message = (
-            f"{count} comment(s) outside {policy.baseline_file} (not touched by this change - fix when you "
-            "edit it, or run --init/--prune)"
-        )
-        if github and n >= ANNOTATION_LIMIT:
-            continue
-        if github:
-            print(f"::notice file={escape(rel, True)},title=comments::{escape(message)}", file=out)
-        else:
-            print(f"notice: {rel}: {message}", file=out)
-    hidden = max(0, len(touched) - ANNOTATION_LIMIT) + max(0, len(other) - ANNOTATION_LIMIT)
+    hidden = max(0, len(touched) - ANNOTATION_LIMIT)
     if github and hidden:
         print(f"comments: {hidden} more annotation(s) not shown - see the job summary", file=out)
     scope = f"base {base}" if base else "whole tree"
-    status = "ok" if not touched and not other else f"{len(touched)} new, {sum(other.values())} in untouched files"
+    status = f"{len(touched)} new" if touched else "ok"
     baseline_note = "" if has_baseline else f", no {policy.baseline_file}"
     print(f"comments: {status} (mode {mode}, {scope}{baseline_note})", file=out)
 
@@ -1263,27 +1252,21 @@ def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -
     if github and summary:
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write("### Komentarze w kodzie (polityka komentarzy)\n\n")  # i18n-pl
-            if not touched and not other:
+            if not touched:
                 fh.write("Bez uwag.\n\n")  # i18n-pl
             else:
                 fh.write(
                     f"Tryb `{mode}`. Dozwolone: dyrektywy narzędzi, licencje, `TODO(#issue)`, "  # i18n-pl
                     "`WHY: <powód>`. Stare komentarze: `.comment-baseline.json`.\n\n"
                 )  # i18n-pl
-                if touched:
-                    fh.write("| | Plik | Komentarz |\n|---|---|---|\n")
-                    icon = ":x:" if mode == "enforce" else ":warning:"
-                    for rel, line, comment in touched[:200]:
-                        shown = comment[:120].replace("|", "/").replace("`", "'")
-                        fh.write(f"| {icon} | `{rel}:{line}` | {shown} |\n")
-                    if len(touched) > 200:
-                        fh.write(f"\n… i {len(touched) - 200} więcej.\n")  # i18n-pl
-                    fh.write("\n")
-                if other:
-                    fh.write(
-                        f":information_source: {sum(other.values())} komentarz(y) w {len(other)} "  # i18n-pl
-                        "niezmienionych plikach (kto dotyka, ten naprawia).\n\n"
-                    )  # i18n-pl
+                fh.write("| | Plik | Komentarz |\n|---|---|---|\n")
+                icon = ":x:" if mode == "enforce" else ":warning:"
+                for rel, line, comment in touched[:200]:
+                    shown = comment[:120].replace("|", "/").replace("`", "'")
+                    fh.write(f"| {icon} | `{rel}:{line}` | {shown} |\n")
+                if len(touched) > 200:
+                    fh.write(f"\n… i {len(touched) - 200} więcej.\n")  # i18n-pl
+                fh.write("\n")
     return 1 if touched and mode == "enforce" else 0
 
 
