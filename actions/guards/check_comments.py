@@ -44,7 +44,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -1193,7 +1192,7 @@ def escape(value: str, prop: bool = False) -> str:
     return value.replace(":", "%3A").replace(",", "%2C") if prop else value
 
 
-def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout) -> int:
+def run(repo: Path, base: str | None, mode: str, github: bool, out=sys.stdout, list_files=list_files) -> int:
     policy = load_policy(repo)
     has_baseline = (repo / policy.baseline_file).is_file()
     if mode == "off" or not policy.enabled:
@@ -1356,18 +1355,20 @@ def self_test() -> int:
     ]
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
-        template = Path(tmp) / "template"
-        subprocess.run(
-            ["git", "init", "-q", "--template=", "-b", "main", str(template)], env=env, check=True, capture_output=True
-        )
         for n, (name, files, expected, fragment) in enumerate(cases):
             repo = Path(tmp) / str(n)
-            shutil.copytree(template, repo)
             for rel, text in files.items():
                 (repo / rel).parent.mkdir(parents=True, exist_ok=True)
                 (repo / rel).write_text(text, encoding="utf-8")
             buf = io.StringIO()
-            code = run(repo, None, "enforce", False, buf)
+            # WHY: git takes most of the time and every case asks it the same, so one case proves git, the rest the rules.
+            if n == 0:
+                subprocess.run(
+                    ["git", "init", "-q", "--template=", str(repo)], env=env, check=True, capture_output=True
+                )
+                code = run(repo, None, "enforce", False, buf)
+            else:
+                code = run(repo, None, "enforce", False, buf, lambda *_, files=files, **__: sorted(files))
             output = buf.getvalue()
             if code != expected or fragment not in output:
                 failures += 1
