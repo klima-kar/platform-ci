@@ -225,14 +225,41 @@ class PublicRepositoryTest(unittest.TestCase):
             if rel == "uv.lock" or not (ROOT / rel).is_file():
                 continue
             text = (ROOT / rel).read_text(encoding="utf-8")
-            found = [f"{kind}: {m[0]}" for kind, pattern in self.PRIVATE.items() for m in re.finditer(pattern, text)]
-            found += [
-                f"project: {m[0]}"
+            matches = [(kind, m) for kind, pattern in self.PRIVATE.items() for m in re.finditer(pattern, text)]
+            matches += [
+                ("project name", m)
                 for m in re.finditer(r"(?i)\bklima-kar/([\w-]+)", text)
                 if m[1].lower() not in PUBLIC_REPOSITORIES
             ]
+            # WHY: the CI log is public too, so a finding names the place and never the value.
+            found = [f"{kind}: {rel}:{text.count(chr(10), 0, m.start()) + 1}" for kind, m in matches]
             with self.subTest(rel):
                 self.assertEqual(found, [], "this repository is public")
+
+    def test_a_finding_names_the_place_and_never_the_value(self):
+        # WHY: made up, and split so that the scan of this file does not find them.
+        values = {
+            "e-mail address": ("", "nobody@" + "made-up.zz"),
+            "IP address": ("", "10.20." + "30.40"),
+            "secret": ("", "ghp_" + "madeup" * 5),
+            "project name": ("klima-kar/", "made-up-thing"),
+        }
+        text = "# notes\n" + "".join(f"{public}{private}\n" for public, private in values.values())
+        result = unittest.TestResult()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            unittest.mock.patch.dict(globals(), ROOT=Path(tmp)),
+            unittest.mock.patch.object(subprocess, "run", return_value=unittest.mock.Mock(stdout="notes.md\0")),
+        ):
+            (Path(tmp) / "notes.md").write_text(text, encoding="utf-8")
+            PublicRepositoryTest("test_no_addresses_secrets_or_new_project_names").run(result)
+        self.assertEqual((len(result.failures), result.errors), (1, []))
+        report = result.failures[0][1]
+        for line, (kind, (_, private)) in enumerate(values.items(), start=2):
+            with self.subTest(kind):
+                self.assertIn(f"{kind}: notes.md:{line}", report)
+                parts = {private[i : i + 4] for i in range(len(private) - 3)}
+                self.assertEqual({part for part in parts if part in report}, set())
 
 
 if __name__ == "__main__":
