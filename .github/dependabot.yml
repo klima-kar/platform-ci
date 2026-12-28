@@ -9,7 +9,7 @@ updates:
       timezone: "Europe/Warsaw"
     cooldown:
       default-days: 7
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 5
     ignore:
       - dependency-name: "klima-kar/*"
     groups:
@@ -29,7 +29,7 @@ updates:
       timezone: "Europe/Warsaw"
     cooldown:
       default-days: 7
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 5
     groups:
       uv-minor-patch:
         patterns:
