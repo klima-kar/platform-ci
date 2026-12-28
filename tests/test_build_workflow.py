@@ -636,7 +636,10 @@ class WorkflowShapeTest(unittest.TestCase):
 
     def test_trust_is_decided_before_anything_of_the_repository_runs(self):
         trust, gate, name, paths, *rest = self.steps()
-        self.assertIn("- id: trust\n        if: env.PUBLISH == 'true'\n        uses: $/actions/route\n", trust)
+        self.assertIn(
+            "- id: trust\n        if: env.PUBLISH == 'true' && github.job != 'hosted'\n        uses: $/actions/route\n",
+            trust,
+        )
         self.assertIn("- id: gate\n        if: env.PUBLISH == 'true'\n", gate)
         self.assertIn("- id: name\n", name)
         self.assertIn("- id: paths\n        if: steps.gate.outputs.elsewhere != 'true'\n", paths)
@@ -650,6 +653,14 @@ class WorkflowShapeTest(unittest.TestCase):
         self.assertIn("    runs-on: ubuntu-latest\n", hosted)
         self.assertTrue(hosted.endswith("    steps: *steps\n"), hosted)
         self.assertIn("      elsewhere: ${{ steps.gate.outputs.elsewhere }}\n", self.text)
+
+    def test_hosted_never_reports_trust_so_it_need_not_ask_again(self):
+        hosted = self.text.split("\n  hosted:\n", 1)[1]
+        self.assertNotIn("trusted", hosted)
+        self.assertNotIn("jobs.hosted.outputs.trusted", self.text)
+        self.assertEqual(self.text.count("steps.trust.outputs.trusted"), 2)
+        self.assertIn("      trusted: ${{ steps.trust.outputs.trusted }}\n", self.text)
+        self.assertIn("          TRUSTED: ${{ steps.trust.outputs.trusted || 'false' }}\n", self.text)
 
     def test_publishing_steps_only_on_publish(self):
         lines = self.text.splitlines()

@@ -79,15 +79,16 @@ jobs:
       elsewhere: ${{ steps.gate.outputs.elsewhere }}
     steps: &steps
       # WHY: decided in the job that builds, so every attempt decides again; only bash and API calls run before it.
+      # Job hosted follows an untrusted answer of job build; asking again would only repeat the wait for the PR link.
       - id: trust
-        if: env.PUBLISH == 'true'
+        if: env.PUBLISH == 'true' && github.job != 'hosted'
         uses: $/actions/route
       - id: gate
         if: env.PUBLISH == 'true'
         env:
           RUNS_ON: ${{ inputs.runs-on || vars.CI_RUNS_ON || '"ubuntu-latest"' }}
-          TRUSTED: ${{ steps.trust.outputs.trusted }}
-          WHY: ${{ steps.trust.outputs.why }}
+          TRUSTED: ${{ steps.trust.outputs.trusted || 'false' }}
+          WHY: ${{ steps.trust.outputs.why || 'decided in job build' }}
         run: |
           set -euo pipefail
           elsewhere=false
