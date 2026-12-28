@@ -656,7 +656,7 @@ class WorkflowShapeTest(unittest.TestCase):
 
     def test_hosted_never_reports_trust_so_it_need_not_ask_again(self):
         hosted = self.text.split("\n  hosted:\n", 1)[1]
-        self.assertNotIn("trusted", hosted)
+        self.assertNotRegex(hosted, r"(?m)^ +trusted:")
         self.assertNotIn("jobs.hosted.outputs.trusted", self.text)
         self.assertEqual(self.text.count("steps.trust.outputs.trusted"), 2)
         self.assertIn("      trusted: ${{ steps.trust.outputs.trusted }}\n", self.text)

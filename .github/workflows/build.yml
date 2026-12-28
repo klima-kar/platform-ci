@@ -78,8 +78,8 @@ jobs:
       trusted: ${{ steps.trust.outputs.trusted }}
       elsewhere: ${{ steps.gate.outputs.elsewhere }}
     steps: &steps
-      # WHY: decided in the job that builds, so every attempt decides again; only bash and API calls run before it.
-      # Job hosted follows an untrusted answer of job build; asking again would only repeat the wait for the PR link.
+      # WHY: every attempt of job build decides again, before anything but bash and API calls runs. Job hosted starts
+      # only after the answer "untrusted" and nothing reads a second one, so it does not repeat the wait in route.
       - id: trust
         if: env.PUBLISH == 'true' && github.job != 'hosted'
         uses: $/actions/route
@@ -293,7 +293,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      pull-requests: read
     env:
       PUBLISH: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     outputs:
